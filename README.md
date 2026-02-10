@@ -57,18 +57,15 @@ Clone the repo:
 git clone [https://github.com/Taswell11111/Returngo.git](https://github.com/Taswell11111/Returngo.git)
 cd Returngo
 
-
 Create and activate a virtual environment:
 
 python -m venv .venv
 source .venv/bin/activate   # macOS / Linux
 .venv\Scripts\activate      # Windows (PowerShell)
 
-
 Install dependencies:
 
 pip install streamlit requests pandas
-
 
 Configuration / Secrets
 
@@ -81,11 +78,9 @@ Create a file at .streamlit/secrets.toml:
 
 RETURNGO_API_KEY = "your_api_key_here"
 
-
 Environment Variable:
 
 export RETURNGO_API_KEY="your_api_key_here"
-
 
 Running the apps
 
@@ -93,11 +88,9 @@ Run the main multi-store dashboard:
 
 streamlit run rma_web.py
 
-
 Run the store-specific (Levi's) app:
 
 streamlit run levis_web.py
-
 
 Caching & Database
 
