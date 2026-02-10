@@ -1,0 +1,5 @@
+{
+    "Parcels": "Error: HTTPSConnectionPool(host='api.parcelninja.co.za', port=443): Max retries exceeded with url: /stores/ea344f50-5af3-4de1-814c-0c45171a2353/parcels?limit=1 (Caused by NameResolutionError(\"HTTPSConnection(host='api.parcelninja.co.za', port=443): Failed to resolve 'api.parcelninja.co.za' ([Errno 11001] getaddrinfo failed)\"))",
+    "Orders": "Error: HTTPSConnectionPool(host='api.parcelninja.co.za', port=443): Max retries exceeded with url: /stores/ea344f50-5af3-4de1-814c-0c45171a2353/orders?limit=1 (Caused by NameResolutionError(\"HTTPSConnection(host='api.parcelninja.co.za', port=443): Failed to resolve 'api.parcelninja.co.za' ([Errno 11001] getaddrinfo failed)\"))",
+    "Shipments": "Error: HTTPSConnectionPool(host='api.parcelninja.co.za', port=443): Max retries exceeded with url: /stores/ea344f50-5af3-4de1-814c-0c45171a2353/shipments?limit=1 (Caused by NameResolutionError(\"HTTPSConnection(host='api.parcelninja.co.za', port=443): Failed to resolve 'api.parcelninja.co.za' ([Errno 11001] getaddrinfo failed)\"))"
+}
