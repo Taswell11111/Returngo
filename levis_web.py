@@ -486,7 +486,6 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         logger.debug("scrape_parcel_ninja_status: No tracking number provided")
         return "N/A"
     
-    # Construct the Optimise Parcel Ninja URL for scraping
     url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={tracking_number}"
     
     try:
@@ -494,7 +493,6 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         session = get_requests_session()
         response = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
         
-        # Handle error status codes
         if response.status_code == 404:
             logger.warning(f"Tracking not found for {tracking_number} (404)")
             return "N/A"
@@ -514,27 +512,24 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         response.raise_for_status()
         html_content = response.text
         
-        # Regex pattern to match tracking events in format: "Day, DD Mon HH:MM<tab>Status"
-        # Example: "Wed, 21 Jan 12:16	Delivered"
-        # Captures the date/time part and the status part separately
+        # Pattern: "Fri, 07 Feb 14:23<TAB>Status"
+        # Most recent event is the first match (top row of tracking table)
         event_pattern = re.compile(
-            r'^((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+)$',
+            r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\t(.+?)(?=\n|$)',
             re.MULTILINE
         )
         
-        # Find all matching event lines in the HTML content
         matches = event_pattern.findall(html_content)
         
         if matches:
-            # matches is a list of tuples: [(datetime, status), ...]
-            # The first match is the most recent event
+            # First match = most recent event (top of table)
             datetime_part, status_part = matches[0]
             latest_event = f"{datetime_part.strip()} | {status_part.strip()}"
             logger.info(f"Latest tracking event for {tracking_number}: {latest_event}")
             return latest_event
-        else:
-            logger.warning(f"No valid tracking events found for {tracking_number}")
-            return "N/A"
+        
+        logger.warning(f"No valid tracking events found for {tracking_number}")
+        return "N/A"
 
     except requests.exceptions.RequestException as e:
         logger.error(f"Request failed for Parcel Ninja tracking {tracking_number}: {e}", exc_info=True)
