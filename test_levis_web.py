@@ -584,7 +584,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
     """
     if not tracking_number:
         logger.debug("scrape_parcel_ninja_status: No tracking number provided")
-        return "N/A"
+        return "No tracking number"
     
     # Clean the tracking number - remove any update indicator
     clean_tracking = tracking_number.replace(" ↻", "").strip()
@@ -610,19 +610,16 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         
         if response.status_code == 404:
             logger.warning(f"Tracking not found for {clean_tracking} (404)")
-            return "N/A"
+            return "Tracking not found (404)"
         if response.status_code in (401, 403):
-            logger.warning(f"Tracking blocked for {clean_tracking}")
-            return "N/A"
+            logger.warning(f"Tracking blocked for {clean_tracking} ({response.status_code})")
+            return f"Scraping blocked ({response.status_code})"
         if response.status_code == 429:
             logger.warning(f"Rate limited for {clean_tracking}")
-            return "N/A"
+            return "Scraping rate limited"
         if 500 <= response.status_code <= 599:
-            logger.warning(f"Service error for {clean_tracking}")
-            return "N/A"
-        if response.status_code != 200:
-            logger.warning(f"HTTP {response.status_code} for {clean_tracking}")
-            return "N/A"
+            logger.warning(f"Service error for {clean_tracking} ({response.status_code})")
+            return f"Scraping service error ({response.status_code})"
         
         response.raise_for_status()
         html_content = response.text
@@ -685,14 +682,14 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
                 return status
         
         logger.warning(f"No valid tracking events found for {clean_tracking}")
-        return "N/A"
+        return "Status not found on page"
         
     except requests.exceptions.RequestException as e:
         logger.error(f"Request failed for Parcel Ninja tracking {clean_tracking}: {e}", exc_info=True)
-        return "N/A"
+        return "Scraping request failed"
     except Exception as e:
         logger.error(f"Unexpected error scraping Parcel Ninja for {clean_tracking}: {e}", exc_info=True)
-        return "N/A"
+        return "Scraping check failed (UNKNOWN)"
 
 
 def get_shipment_status(rma_data: dict) -> Optional[str]:
