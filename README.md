@@ -110,5 +110,3 @@ Respect ReturnGo API rate limits: the code uses retries and timeouts.
 License
 
 MIT License
-
-modify
