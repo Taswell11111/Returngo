@@ -695,60 +695,6 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         return "N/A"
 
 
-def scrape_the_courier_guy_status(tracking_url: Optional[str]) -> Optional[str]:
-    """
-    Scrapes The Courier Guy website to get the latest tracking status.
-    This is used as a fallback for The Courier Guy tracking URLs.
-    """
-    if not tracking_url:
-        logger.warning("scrape_the_courier_guy_status: No tracking URL provided.")
-        return None
-
-    try:
-        logger.info(f"Scraping The Courier Guy status from: {tracking_url}")
-        session = get_requests_session()
-        response = session.get(tracking_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-        response.raise_for_status()
-        content = response.text
-
-        # Try multiple regex patterns from specific to generic
-        patterns = [
-            # 1. Original specific pattern for "podb-status-description"
-            re.compile(r'class="podb-status-description"[^>]*>\s*([^<]+)\s*<', re.IGNORECASE),
-            # 2. Look for the title of a "timeline" item
-            re.compile(r'class="timeline-item-title"[^>]*>\s*([^<]+)\s*<', re.IGNORECASE),
-            # 3. Generic pattern for any element with "status" in its class
-            re.compile(r'class="[^"]*status[^"]*"[^>]*>\s*<strong>([^<]+)</strong>', re.IGNORECASE),
-            # 4. Pattern looking for a label like "Status:" followed by value
-            re.compile(r'Status:?\s*<strong[^>]*>\s*([^<]+)\s*</strong>', re.IGNORECASE),
-        ]
-
-        for i, pattern in enumerate(patterns):
-            statuses = pattern.findall(content)
-            if statuses:
-                # The latest status is usually the last one found on the page
-                latest_status = statuses[-1].strip()
-                if latest_status:
-                    logger.info(f"Pattern {i+1} found status on The Courier Guy: '{latest_status}'")
-                    return latest_status
-        
-        logger.warning(f"Could not find status pattern on The Courier Guy page for {tracking_url}")
-        return "Status not found on page"
-
-    except requests.exceptions.HTTPError as e:
-        if e.response.status_code == 404:
-            logger.warning(f"Tracking not found on The Courier Guy (404) for {tracking_url}")
-            return "Tracking not found (404)"
-        logger.error(f"HTTP error scraping The Courier Guy for {tracking_url}: {e}", exc_info=True)
-        return f"Scraping HTTP error ({e.response.status_code})"
-    except requests.exceptions.RequestException as e:
-        logger.error(f"Request failed for The Courier Guy tracking {tracking_url}: {e}", exc_info=True)
-        return "Scraping request failed"
-    except Exception:
-        logger.exception(f"Unexpected error scraping The Courier Guy for {tracking_url}")
-        return "Scraping check failed (UNKNOWN)"
-
-
 def get_shipment_status(rma_data: dict) -> Optional[str]:
     """
     Gets the shipment status by scraping the appropriate courier website.
