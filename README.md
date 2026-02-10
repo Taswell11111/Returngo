@@ -1,4 +1,3 @@
-ReturnGo — RMA Dashboard & Tools
 
 ReturnGo is a small collection of Streamlit-based dashboards and utilities for working with ReturnGo's RMA API. The repo provides an operations dashboard that can:
 
