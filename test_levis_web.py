@@ -596,7 +596,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
     
     try:
         logger.info(f"Scraping Parcel Ninja status from: {url}")
-        session = get_requests_session()
+        session = requests.Session() # Use a simple session to avoid retry logic for scraping
         response = session.get(
             url, 
             headers={
@@ -608,7 +608,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
                 "Connection": "keep-alive",
                 "Upgrade-Insecure-Requests": "1"
             },
-            timeout=15
+            timeout=10 # Reduced timeout for faster failure
         )
         
         if response.status_code == 404:
@@ -628,7 +628,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         html_content = response.text
         
         # Debug: Save HTML for analysis
-        logger.debug(f"HTML content length: {len(html_content)}")
+        # logger.debug(f"HTML content length: {len(html_content)}") # This can be noisy
 
         # Enhanced pattern to find the status, even with surrounding HTML
         patterns = [
@@ -641,7 +641,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         for i, pattern in enumerate(patterns):
             found = pattern.findall(html_content)
             if found:
-                logger.info(f"Pattern {i+1} found {len(found)} matches")
+                # logger.info(f"Pattern {i+1} found {len(found)} matches") # Can be noisy
                 # Filter out empty matches and clean them
                 for match in found:
                     if len(match) == 2:
@@ -687,7 +687,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         return "Status not found on page"
         
     except requests.exceptions.RequestException as e:
-        logger.error(f"Request failed for Parcel Ninja tracking {clean_tracking}: {e}", exc_info=True)
+        logger.warning(f"Request failed for Parcel Ninja tracking {clean_tracking}: {e}")
         return "Scraping request failed"
     except Exception as e:
         logger.error(f"Unexpected error scraping Parcel Ninja for {clean_tracking}: {e}", exc_info=True)
@@ -911,9 +911,22 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     
     df["resolution_type"] = df["json_data"].apply(extract_resolution_types)
     
-    df["resolution_actioned"] = df["json_data"].apply(
-        lambda x: "Yes" if safe_get(x, "transactions") or safe_get(x, "exchangeOrders") else "No"
-    )
+    def is_resolution_actioned(json_data: dict) -> str:
+        """Checks for successful transactions or *released* exchange orders."""
+        # 1. Check for any successful transactions
+        transactions = safe_get(json_data, "transactions", [])
+        if any(str(t.get("status", "")).lower() in ["success", "completed", "succeeded"] for t in transactions):
+            return "Yes"
+
+        # 2. Check for released exchange orders (orderName does not start with '#')
+        exchange_orders = safe_get(json_data, "exchangeOrders", [])
+        if any(eo.get("orderName") and not str(eo.get("orderName")).startswith("#") for eo in exchange_orders):
+            return "Yes"
+            
+        return "No"
+
+    df["resolution_actioned"] = df["json_data"].apply(is_resolution_actioned)
+
     df["days_since_requested"] = df["requested_date"].apply(compute_days_since)
 
     def classify_tracking_status(row):
@@ -1618,6 +1631,12 @@ def main():
                 st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
             st.rerun()
 
+        if st.button("🚚 Fetch latest courier status", use_container_width=True, help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs."):
+            with st.spinner("Re-scraping all courier statuses..."):
+                st.cache_data.clear() # This will force a full refresh, including scraping
+            append_ops_log("Forcing courier status refresh for all active RMAs.")
+            st.rerun()
+
         st.markdown("---")
         
         # Shutdown button
@@ -1800,7 +1819,7 @@ def main():
 
         # Search bar and View All button
         st.markdown("---")
-        sc1, sc3 = st.columns([9, 1], vertical_alignment="center")
+        sc1, sc3 = st.columns([8, 2], vertical_alignment="center")
         with sc1:
             st.text_input(
                 "Search",
@@ -1808,7 +1827,7 @@ def main():
                 label_visibility="collapsed",
                 key="search_query_input",
             )
-        with sc3:
+        with sc3: # This was incorrectly nested before
             if st.button("📋 View All", use_container_width=True, type="secondary"):
                 st.session_state.active_filter = "All"
                 clear_all_filters()
@@ -1867,10 +1886,10 @@ def main():
         "Requested date",
         "Approved date",
         "Received date",
-        "Days since requested",
-        "Days since credit",      # NEW COLUMN
-        "Last RMA Update",        # NEW COLUMN
+        "Days since requested", # This will be an integer
+        "Last RMA Update",
         "resolutionType",
+        "Days since credit",      # MOVED & will be an integer
         "Resolution actioned",
         "Is_tracking_updated",
         "failures",
@@ -1891,8 +1910,8 @@ def main():
             "approved_date": "Approved date",
             "received_date": "Received date",
             "days_since_requested": "Days since requested",
-            "days_since_credit": "Days since credit",      # NEW
-            "last_rma_update": "Last RMA Update",          # NEW
+            "days_since_credit": "Days since credit",      # MOVED
+            "last_rma_update": "Last RMA Update",
             "resolution_type": "resolutionType",
             "resolution_actioned": "Resolution actioned",
         })
@@ -1939,9 +1958,11 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         "Approved date": st.column_config.TextColumn("Approved date"),
         "Received date": st.column_config.TextColumn("Received date"),
         "Days since requested": st.column_config.NumberColumn("Days since requested", 
-            help="Number of days since the RMA was requested."),
+            help="Number of days since the RMA was requested.",
+            format="%d"),
         "Days since credit": st.column_config.NumberColumn("Days since credit", 
-            help="Number of days since credit/refund was issued."),  # NEW COLUMN
+            help="Number of days since credit/refund was issued.",
+            format="%d"),
         "Last RMA Update": st.column_config.TextColumn("Last RMA Update",
             help="Most recent comment from RMA timeline in format: dd-mm-yy hh:mm - [comment]"),  # NEW COLUMN
         "resolutionType": st.column_config.TextColumn("resolutionType"),

@@ -911,9 +911,22 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     
     df["resolution_type"] = df["json_data"].apply(extract_resolution_types)
     
-    df["resolution_actioned"] = df["json_data"].apply(
-        lambda x: "Yes" if safe_get(x, "transactions") or safe_get(x, "exchangeOrders") else "No"
-    )
+    def is_resolution_actioned(json_data: dict) -> str:
+        """Checks for successful transactions or *released* exchange orders."""
+        # 1. Check for any successful transactions
+        transactions = safe_get(json_data, "transactions", [])
+        if any(str(t.get("status", "")).lower() in ["success", "completed", "succeeded"] for t in transactions):
+            return "Yes"
+
+        # 2. Check for released exchange orders (orderName does not start with '#')
+        exchange_orders = safe_get(json_data, "exchangeOrders", [])
+        if any(eo.get("orderName") and not str(eo.get("orderName")).startswith("#") for eo in exchange_orders):
+            return "Yes"
+            
+        return "No"
+
+    df["resolution_actioned"] = df["json_data"].apply(is_resolution_actioned)
+
     df["days_since_requested"] = df["requested_date"].apply(compute_days_since)
 
     def classify_tracking_status(row):
