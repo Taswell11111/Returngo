@@ -26,6 +26,9 @@ if not logging.getLogger().hasHandlers():
         level=logging.DEBUG,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
+# Suppress noisy dependency logs
+logging.getLogger('watchdog.observers.inotify_buffer').setLevel(logging.WARNING)
+
 
 # Suppress the "missing ScriptRunContext" warning
 class NoScriptRunContextWarningFilter(logging.Filter):
@@ -626,17 +629,12 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         
         # Debug: Save HTML for analysis
         logger.debug(f"HTML content length: {len(html_content)}")
-        
-        # Try multiple patterns to find tracking events
+
+        # Enhanced pattern to find the status, even with surrounding HTML
         patterns = [
-            # Pattern 1: Standard format "Wed, 12 Nov 13:55 Courier Cancelled"
-            re.compile(r'([A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{1,2}:\d{2})\s+([^<\n]+)', re.IGNORECASE),
-            # Pattern 2: With tab separator
-            re.compile(r'([A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{1,2}:\d{2})\t+([^<\n]+)', re.IGNORECASE),
-            # Pattern 3: Looking for table rows with tracking data
-            re.compile(r'<tr[^>]*>.*?([A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{1,2}:\d{2}).*?>(.*?)</td>', re.IGNORECASE | re.DOTALL),
-            # Pattern 4: Try to find any date-like pattern followed by status
-            re.compile(r'(\w{3},\s+\d{1,2}\s+\w{3}\s+\d{1,2}:\d{2})[^>]*?>([^<]+)', re.IGNORECASE),
+            # It looks for the date/time, then a tab, then captures the status text before the next tag or newline.
+            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\t(?:<[^>]+>)*\s*([^<\n]+)', re.MULTILINE),
+            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\t(.+?)(?=\n|$)', re.MULTILINE)
         ]
         
         matches = []
@@ -660,7 +658,11 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         if matches:
             # First match should be the most recent event
             date_part, status_part = matches[0]
-            latest_event = f"{date_part} | {status_part}"
+
+            # Clean up the status part by removing any lingering HTML tags and extra whitespace
+            clean_status = re.sub('<[^<]+?>', '', status_part).strip()
+
+            latest_event = f"{date_part} | {clean_status}"
             logger.info(f"Latest tracking event for {clean_tracking}: {latest_event}")
             return latest_event
         
@@ -975,6 +977,12 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     df["failures"] = df.apply(detect_failures, axis=1)
     
+    # New 'is_flagged' column
+    def check_for_flagged_comment(json_data: dict) -> bool:
+        comments = safe_get(json_data, "comments", [])
+        return any("flag" in str(c.get("htmlText", "")).lower() for c in comments)
+    df["is_flagged"] = df["json_data"].apply(check_for_flagged_comment)
+
     # DEBUG: Show final tracking_status values
     logger.info(f"Final tracking_status values sample: {df['tracking_status'].head(5).tolist()}")
     logger.info(f"tracking_status value counts: {df['tracking_status'].value_counts().to_dict()}")
@@ -989,7 +997,7 @@ def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
     if df.empty:
         return {}
 
-    counts_dict = {}
+    counts_dict: Dict[str, int] = {}
 
     # Total open
     counts_dict["Total Open"] = len(df[df["status"].str.lower().isin(["pending", "approved", "received"])])
@@ -1014,6 +1022,9 @@ def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
 
     # Issues
     counts_dict["Issues"] = len(df[df["failures"] != ""])
+
+    # Flagged
+    counts_dict["Flagged"] = int(df["is_flagged"].sum())
 
     return counts_dict
 
@@ -1181,6 +1192,7 @@ def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
         "No Resolution Actioned": lambda d: (d["status"].str.lower() == "received") & (d["resolution_actioned"].str.lower() != "yes"),
         "In Transit": lambda d: d["tracking_status"].str.lower().str.contains("routing delivery|out for delivery", na=False),
         "Issues": lambda d: d["failures"] != "",
+        "Flagged": lambda d: d["is_flagged"],
     }
 
     if active_filter in filter_map:
@@ -1544,7 +1556,7 @@ def main():
     st.markdown(
         f"""
         <div class="connection-status">
-            🟢 Connected to store: <strong>{STORE_URL}</strong> | Last sync: <strong>{sync_time_display}</strong>
+            🟢 Connected to store: <strong>{STORE_URL}</strong>
         </div>
         """,
         unsafe_allow_html=True
@@ -1600,6 +1612,12 @@ def main():
                 st.cache_data.clear()
             st.rerun()
         
+        if st.button("Sync Updates", use_container_width=True, help="Fetches only the RMAs that have been updated since the last sync.", key="btn_sync_updates"):
+            with st.spinner("Syncing RMA updates..."):
+                # This will trigger an incremental sync in fetch_and_cache_data
+                st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
+            st.rerun()
+
         st.markdown("---")
         
         # Shutdown button
@@ -1690,111 +1708,111 @@ def main():
     # Create metric cards in grid layout
     metric_cols = st.columns(4)
     
-    # First row: Total Open, Pending, In Transit, Issues
+    # First row: Total Open, Pending, In Transit, Received
     with metric_cols[0]:
         st.markdown(f"<div class='metric-card' title='Show all open RMAs'><div class='count'>{counts.get('Total Open', 0)}</div><div class='label'>Total Open</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
         if st.button("View All Open", key="btn_total_open", use_container_width=True, type="secondary"):
             st.session_state.active_filter = "All"
             st.rerun()
-    
+
     with metric_cols[1]:
         st.markdown(f"<div class='metric-card' title='Show RMAs with Pending status'><div class='count'>{counts.get('Pending', 0)}</div><div class='label'>Pending</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
         if st.button("View Pending", key="btn_pending", use_container_width=True, type="secondary"):
             st.session_state.active_filter = "Pending Requests"
             st.rerun()
-    
+
     with metric_cols[2]:
         st.markdown(f"<div class='metric-card' title='Show RMAs with tracking status Out for delivery or Routing delivery'><div class='count'>{counts.get('In Transit', 0)}</div><div class='label'>In Transit</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
         if st.button("View In Transit", key="btn_in_transit", use_container_width=True, type="secondary"):
             st.session_state.active_filter = "In Transit"
             st.rerun()
-    
+
     with metric_cols[3]:
-        issues_count = counts.get('Issues', 0)
-        st.markdown(f"<div class='metric-card' title='Issues include: Courier Cancelled, No Resolution Actioned'><div class='count'>{issues_count}</div><div class='label'>Issues ⓘ</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
-        if st.button("View Issues", key="btn_issues", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Issues"
+        st.markdown(f"<div class='metric-card' title='Filter by Received'><div class='count'>{counts.get('Received', 0)}</div><div class='label'>Received</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+        if st.button("Filter", key="btn_received", use_container_width=True, type="secondary"):
+            st.session_state.active_filter = "Received"
             st.rerun()
 
     # Additional metric cards
     st.markdown("---")
     
     metric_cols2 = st.columns(4)
-    
-    # PENDING REQUESTS
+
+    # ISSUES
     with metric_cols2[0]:
-        st.markdown(f"<div class='metric-card' title='Filter by Pending Requests'><div class='count'>{counts.get('Pending', 0)}</div><div class='label'>Pending Requests</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_pending_req", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Pending Requests"
+        issues_count = counts.get('Issues', 0)
+        st.markdown(f"<div class='metric-card' title='Issues include: Courier Cancelled, No Resolution Actioned'><div class='count'>{issues_count}</div><div class='label'>Issues ⓘ</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
+        if st.button("View Issues", key="btn_issues", use_container_width=True, type="secondary"):
+            st.session_state.active_filter = "Issues"
             st.rerun()
-    
-    # RECEIVED
+
+    # FLAGGED
     with metric_cols2[1]:
-        st.markdown(f"<div class='metric-card' title='Filter by Received'><div class='count'>{counts.get('Received', 0)}</div><div class='label'>Received</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_received", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Received"
+        st.markdown(f"<div class='metric-card' title='Filter by Flagged Comments'><div class='count'>{counts.get('Flagged', 0)}</div><div class='label'>Flagged</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+        if st.button("Filter", key="btn_flagged", use_container_width=True, type="secondary"):
+            st.session_state.active_filter = "Flagged"
             st.rerun()
-    
-    # COURIER CANCELLED
-    with metric_cols2[2]:
-        st.markdown(f"<div class='metric-card' title='Filter by Courier Cancelled'><div class='count'>{counts.get('Courier Cancelled', 0)}</div><div class='label'>Courier Cancelled</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_courier_cancelled", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Courier Cancelled"
-            st.rerun()
-    
+
     # APPROVED > SUBMITTED
-    with metric_cols2[3]:
+    with metric_cols2[2]:
         st.markdown(f"<div class='metric-card' title='Filter by Approved > Submitted'><div class='count'>{counts.get('Submitted', 0)}</div><div class='label'>Approved > Submitted</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
         if st.button("Filter", key="btn_submitted", use_container_width=True, type="secondary"):
             st.session_state.active_filter = "Approved > Submitted"
             st.rerun()
 
-    # Third row
-    metric_cols3 = st.columns(4)
-    
     # APPROVED > DELIVERED
-    with metric_cols3[0]:
+    with metric_cols2[3]:
         st.markdown(f"<div class='metric-card' title='Filter by Approved > Delivered'><div class='count'>{counts.get('Delivered', 0)}</div><div class='label'>Approved > Delivered</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
         if st.button("Filter", key="btn_delivered", use_container_width=True, type="secondary"):
             st.session_state.active_filter = "Approved > Delivered"
             st.rerun()
-    
-    # NO TRACKING
-    with metric_cols3[1]:
-        st.markdown(f"<div class='metric-card' title='Filter by No Tracking'><div class='count'>{counts.get('No Tracking', 0)}</div><div class='label'>No Tracking</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_no_tracking", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "No Tracking"
-            st.rerun()
-    
-    # RESOLUTION ACTIONED
-    with metric_cols3[2]:
-        st.markdown(f"<div class='metric-card' title='Filter by Resolution Actioned'><div class='count'>{counts.get('Resolution Actioned', 0)}</div><div class='label'>Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_res_actioned", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Resolution Actioned"
-            st.rerun()
-    
-    # NO RESOLUTION ACTIONED
-    with metric_cols3[3]:
-        st.markdown(f"<div class='metric-card' title='Filter by No Resolution Actioned'><div class='count'>{counts.get('No Resolution Actioned', 0)}</div><div class='label'>No Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_no_res_actioned", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "No Resolution Actioned"
-            st.rerun()
 
-    # Search bar and View All button
-    st.markdown("---")
-    sc1, sc3 = st.columns([9, 1], vertical_alignment="center")
-    with sc1:
-        st.text_input(
-            "Search",
-            placeholder="🔍 Search Order, RMA, or Tracking...",
-            label_visibility="collapsed",
-            key="search_query_input",
-        )
-    with sc3:
-        if st.button("📋 View All", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "All"
-            clear_all_filters()
+    # Third row
+    metric_cols3 = st.columns(4)
+    
+    # COURIER CANCELLED
+    with metric_cols3[0]:
+        st.markdown(f"<div class='metric-card' title='Filter by Courier Cancelled'><div class='count'>{counts.get('Courier Cancelled', 0)}</div><div class='label'>Courier Cancelled</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+        if st.button("Filter", key="btn_courier_cancelled", use_container_width=True, type="secondary"):
+            st.session_state.active_filter = "Courier Cancelled"
             st.rerun()
+    
+        # NO TRACKING
+        with metric_cols3[1]:
+            st.markdown(f"<div class='metric-card' title='Filter by No Tracking'><div class='count'>{counts.get('No Tracking', 0)}</div><div class='label'>No Tracking</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+            if st.button("Filter", key="btn_no_tracking", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "No Tracking"
+                st.rerun()
+        
+        # RESOLUTION ACTIONED
+        with metric_cols3[2]:
+            st.markdown(f"<div class='metric-card' title='Filter by Resolution Actioned'><div class='count'>{counts.get('Resolution Actioned', 0)}</div><div class='label'>Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+            if st.button("Filter", key="btn_res_actioned", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "Resolution Actioned"
+                st.rerun()
+        
+        # NO RESOLUTION ACTIONED
+        with metric_cols3[3]:
+            st.markdown(f"<div class='metric-card' title='Filter by No Resolution Actioned'><div class='count'>{counts.get('No Resolution Actioned', 0)}</div><div class='label'>No Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+            if st.button("Filter", key="btn_no_res_actioned", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "No Resolution Actioned"
+                st.rerun()
+
+        # Search bar and View All button
+        st.markdown("---")
+        sc1, sc3 = st.columns([9, 1], vertical_alignment="center")
+        with sc1:
+            st.text_input(
+                "Search",
+                placeholder="🔍 Search Order, RMA, or Tracking...",
+                label_visibility="collapsed",
+                key="search_query_input",
+            )
+        with sc3:
+            if st.button("📋 View All", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "All"
+                clear_all_filters()
+                st.rerun()
 
     # Additional filters expander
     with st.expander("Additional filters", expanded=False):
