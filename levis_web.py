@@ -633,8 +633,8 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         # Enhanced pattern to find the status, even with surrounding HTML
         patterns = [
             # It looks for the date/time, then a tab, then captures the status text before the next tag or newline.
-            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\t(?:<[^>]+>)*\s*([^<\n]+)', re.MULTILINE),
-            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\t(.+?)(?=\n|$)', re.MULTILINE)
+            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(?:<[^>]+>)*\s*([^<\n]+)', re.MULTILINE),
+            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+?)(?=\n|$)', re.MULTILINE)
         ]
         
         matches = []
