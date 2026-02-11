@@ -277,6 +277,112 @@ def update_rate_limit_info(response_headers: Mapping[str, str]):
                     pass
         RATE_LIMIT_INFO["updated_at"] = datetime.now(timezone.utc)
 
+# ==========================================
+# NEW FUNCTIONS FOR ENHANCED FEATURES
+# ==========================================
+
+def get_credit_date(rma_data: dict) -> Optional[datetime]:
+    """
+    Extracts the date of the most recent successful credit/refund transaction.
+    """
+    transactions = safe_get(rma_data, "transactions", [])
+    
+    credit_transactions = []
+    for transaction in transactions:
+        # Look for refund-related transaction types
+        transaction_type = transaction.get("type", "").lower()
+        transaction_status = transaction.get("status", "").lower()
+        
+        # Common refund/credit transaction types
+        refund_types = {"refund", "credit", "reimbursement", "payment"}
+        is_refund = any(refund_type in transaction_type for refund_type in refund_types)
+        
+        if is_refund and transaction_status in ["success", "completed", "succeeded"]:
+            credit_date = safe_parse_date_iso(transaction.get("createdAt"))
+            if credit_date:
+                credit_transactions.append(credit_date)
+    
+    # Return the most recent credit date
+    return max(credit_transactions) if credit_transactions else None
+
+def has_tracking_number_update(rma_data: dict) -> bool:
+    """
+    Checks if there's any comment indicating a tracking number update.
+    Common patterns: 'tracking number updated', 'new tracking', 'updated to'
+    """
+    comments = safe_get(rma_data, "comments", [])
+    if not comments:
+        return False
+    
+    for comment in comments:
+        html_text = comment.get("htmlText", "").lower()
+        # Look for patterns indicating tracking update
+        patterns = [
+            "tracking number was updated",
+            "new tracking number",
+            "updated tracking",
+            "tracking updated to",
+            "changed tracking",
+            "updated waybill"
+        ]
+        
+        if any(pattern in html_text for pattern in patterns):
+            return True
+    
+    return False
+
+def get_tracking_number_with_indicator(json_data: dict) -> str:
+    """
+    Returns tracking number with update indicator if tracking was updated.
+    """
+    tracking_number = ""
+    shipments = safe_get(json_data, "shipments", [])
+    if shipments and isinstance(shipments, list) and len(shipments) > 0:
+        tracking_number = safe_get(shipments[0], "trackingNumber", "")
+    
+    # Check if tracking was updated
+    if has_tracking_number_update(json_data):
+        return f"{tracking_number} ↻"  # Add update indicator
+    
+    return tracking_number
+
+def get_last_rma_update(rma_data: dict) -> str:
+    """
+    Retrieves the most recent comment from the RMA timeline.
+    Returns formatted string: "dd-mm-yy hh:mm - [comment text]"
+    """
+    comments = safe_get(rma_data, "comments", [])
+    if not comments:
+        return ""
+    
+    # Sort comments by datetime (newest first)
+    sorted_comments = sorted(
+        comments,
+        key=lambda c: safe_parse_date_iso(c.get("datetime")) or datetime.min,
+        reverse=True
+    )
+    
+    # Get the most recent comment
+    latest_comment = sorted_comments[0]
+    comment_date = safe_parse_date_iso(latest_comment.get("datetime"))
+    html_text = latest_comment.get("htmlText", "")
+    
+    # Extract text from HTML (remove tags)
+    # Simple HTML tag removal - for more complex cases, use BeautifulSoup
+    plain_text = re.sub(r'<[^>]+>', '', html_text)
+    plain_text = html.unescape(plain_text).strip()
+    
+    # Truncate if too long
+    if len(plain_text) > 100:
+        plain_text = plain_text[:97] + "..."
+    
+    if comment_date:
+        formatted_date = comment_date.strftime("%d-%m-%y %H:%M")
+        return f"{formatted_date} - {plain_text}"
+    
+    return plain_text
+
+# ==========================================
 # 3. RATE LIMITER
 # ==========================================
 class RateLimiter:
@@ -478,75 +584,113 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
     """
     Scrapes the Parcel Ninja/Optimise website to get the latest tracking status.
     Returns the exact status line with the pipe format: "Day, DD Mon HH:MM | Status" or "N/A" if not found
-    
-    Args:
-        tracking_number: The tracking/waybill number (e.g., OPT-645925251)
-    
-    Returns:
-        Latest tracking event in format "Day, DD Mon HH:MM | Status" or "N/A"
     """
     if not tracking_number:
         logger.debug("scrape_parcel_ninja_status: No tracking number provided")
-        return "N/A"
+        return "No tracking number"
     
-    url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={tracking_number}"
+    # Clean the tracking number - remove any update indicator
+    clean_tracking = tracking_number.replace(" ↻", "").strip()
+    
+    url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={clean_tracking}"
     
     try:
         logger.info(f"Scraping Parcel Ninja status from: {url}")
         session = get_requests_session()
-        response = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+        response = session.get(
+            url, 
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.5",
+                "Accept-Encoding": "gzip, deflate",
+                "DNT": "1",
+                "Connection": "keep-alive",
+                "Upgrade-Insecure-Requests": "1"
+            },
+            timeout=15
+        )
         
         if response.status_code == 404:
-            logger.warning(f"Tracking not found for {tracking_number} (404)")
-            return "N/A"
+            logger.warning(f"Tracking not found for {clean_tracking} (404)")
+            return "Tracking not found (404)"
         if response.status_code in (401, 403):
-            logger.warning(f"Tracking blocked for {tracking_number}")
-            return "N/A"
+            logger.warning(f"Tracking blocked for {clean_tracking} ({response.status_code})")
+            return f"Scraping blocked ({response.status_code})"
         if response.status_code == 429:
-            logger.warning(f"Rate limited for {tracking_number}")
-            return "N/A"
+            logger.warning(f"Rate limited for {clean_tracking}")
+            return "Scraping rate limited"
         if 500 <= response.status_code <= 599:
-            logger.warning(f"Service error for {tracking_number}")
-            return "N/A"
-        if response.status_code != 200:
-            logger.warning(f"HTTP {response.status_code} for {tracking_number}")
-            return "N/A"
+            logger.warning(f"Service error for {clean_tracking} ({response.status_code})")
+            return f"Scraping service error ({response.status_code})"
         
         response.raise_for_status()
         html_content = response.text
+        
+        # Debug: Save HTML for analysis
+        logger.debug(f"HTML content length: {len(html_content)}")
 
         # Enhanced pattern to find the status, even with surrounding HTML
-        # It looks for the date/time, then a tab, then captures the status text before the next tag or newline.
         patterns = [
+            # It looks for the date/time, then a tab, then captures the status text before the next tag or newline.
             re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\t(?:<[^>]+>)*\s*([^<\n]+)', re.MULTILINE),
             re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\t(.+?)(?=\n|$)', re.MULTILINE)
         ]
-
+        
         matches = []
-        for pattern in patterns:
-            matches = pattern.findall(html_content)
-            if matches:
-                break
+        for i, pattern in enumerate(patterns):
+            found = pattern.findall(html_content)
+            if found:
+                logger.info(f"Pattern {i+1} found {len(found)} matches")
+                # Filter out empty matches and clean them
+                for match in found:
+                    if len(match) == 2:
+                        date_part = match[0].strip()
+                        status_part = match[1].strip()
+                        # Clean HTML entities and extra whitespace
+                        status_part = html.unescape(status_part)
+                        status_part = re.sub(r'\s+', ' ', status_part)
+                        if date_part and status_part:
+                            matches.append((date_part, status_part))
+                if matches:
+                    break
         
         if matches:
-            # First match = most recent event (top of table)
-            datetime_part, status_part = matches[0]
-            
+            # First match should be the most recent event
+            date_part, status_part = matches[0]
+
             # Clean up the status part by removing any lingering HTML tags and extra whitespace
             clean_status = re.sub('<[^<]+?>', '', status_part).strip()
-            
-            latest_event = f"{datetime_part.strip()} | {clean_status}"
-            logger.info(f"Latest tracking event for {tracking_number}: {latest_event}")
+
+            latest_event = f"{date_part} | {clean_status}"
+            logger.info(f"Latest tracking event for {clean_tracking}: {latest_event}")
             return latest_event
         
-        logger.warning(f"No valid tracking events found for {tracking_number}")
+        # Fallback: Try to find any status-like text
+        status_patterns = [
+            r'Courier\s+Cancelled',
+            r'Delivered',
+            r'In\s+Transit',
+            r'Out\s+for\s+Delivery',
+            r'Submitted\s+to\s+Courier',
+            r'Collected',
+        ]
+        
+        for pattern in status_patterns:
+            status_match = re.search(pattern, html_content, re.IGNORECASE)
+            if status_match:
+                status = status_match.group(0)
+                logger.info(f"Found status pattern for {clean_tracking}: {status}")
+                return status
+        
+        logger.warning(f"No valid tracking events found for {clean_tracking}")
         return "Status not found on page"
-
+        
     except requests.exceptions.RequestException as e:
-        logger.error(f"Request failed for Parcel Ninja tracking {tracking_number}: {e}", exc_info=True)
+        logger.error(f"Request failed for Parcel Ninja tracking {clean_tracking}: {e}", exc_info=True)
         return "Scraping request failed"
     except Exception as e:
-        logger.error(f"Unexpected error scraping Parcel Ninja for {tracking_number}: {e}", exc_info=True)
+        logger.error(f"Unexpected error scraping Parcel Ninja for {clean_tracking}: {e}", exc_info=True)
         return "Scraping check failed (UNKNOWN)"
 
 
@@ -742,19 +886,24 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     
     df["order_name"] = df["json_data"].apply(extract_order_name)
     
-    def get_first_tracking(json_data: dict) -> str:
-        shipments = safe_get(json_data, "shipments", [])
-        if not shipments:
-            return ""
-        for s in shipments:
-            if s and s.get("trackingNumber"):
-                return s.get("trackingNumber")
-        return ""
+    # Use the new tracking number extraction with update indicator
+    df["tracking_number"] = df["json_data"].apply(get_tracking_number_with_indicator)
     
-    df["tracking_number"] = df["json_data"].apply(get_first_tracking)
+    # Add tracking was updated flag
+    df["tracking_was_updated"] = df["json_data"].apply(has_tracking_number_update)
+    
     df["requested_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_CREATED"))
     df["approved_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_APPROVED"))
     df["received_date"] = df["json_data"].apply(get_received_date_from_events_or_comments)
+    
+    # Add credit date and days since credit
+    df["credit_date"] = df["json_data"].apply(get_credit_date)
+    df["days_since_credit"] = df["credit_date"].apply(
+        lambda x: compute_days_since(x) if x else None
+    )
+    
+    # Add last RMA update
+    df["last_rma_update"] = df["json_data"].apply(get_last_rma_update)
     
     def extract_resolution_types(json_data: dict) -> str:
         res_types = get_resolution_types(json_data)
@@ -780,7 +929,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         
         logger.debug(f"Classifying tracking for RMA with status '{rma_status}', tracking_number '{tracking_number}', and scraped courier_status '{courier_status}'")
     
-        if not tracking_number: 
+        if not tracking_number or tracking_number == "-": 
             logger.debug("Result: No tracking number.")
             return "No tracking number"
     
@@ -790,7 +939,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             logger.debug(f"Result: Using scraped status '{courier_status}'.")
             return courier_status
         
-        # If pre-scraped status is "N/A" or doesn't exist, try scraping now
+        # If pre-scraped status is invalid, try scraping now
         logger.debug(f"Pre-scraped status was '{courier_status}'. Attempting on-the-fly scrape for {tracking_number}.")
         live_scraped_status = scrape_parcel_ninja_status(tracking_number)
 
@@ -827,13 +976,13 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         return ", ".join(failures) if failures else ""
 
     df["failures"] = df.apply(detect_failures, axis=1)
-
+    
     # New 'is_flagged' column
     def check_for_flagged_comment(json_data: dict) -> bool:
         comments = safe_get(json_data, "comments", [])
         return any("flag" in str(c.get("htmlText", "")).lower() for c in comments)
     df["is_flagged"] = df["json_data"].apply(check_for_flagged_comment)
-    
+
     # DEBUG: Show final tracking_status values
     logger.info(f"Final tracking_status values sample: {df['tracking_status'].head(5).tolist()}")
     logger.info(f"tracking_status value counts: {df['tracking_status'].value_counts().to_dict()}")
@@ -886,7 +1035,7 @@ def append_ops_log(message: str):
     """Appends a message to the in-memory ops log for display."""
     if "ops_log" not in st.session_state:
         st.session_state.ops_log = []
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp = datetime.now().strftime("%Y-%m-d %H:%M:%S")
     st.session_state.ops_log.append(f"[{timestamp}] {message}")
 
 
@@ -1329,6 +1478,15 @@ def inject_custom_css():
         unsafe_allow_html=True
     )
 
+def create_tracking_url(tracking_number: str) -> str:
+    """Creates tracking URL, handling the update indicator."""
+    if not tracking_number or tracking_number == "-":
+        return "-"
+    
+    # Remove the update indicator for the URL
+    clean_tracking = tracking_number.replace(" ↻", "").strip()
+    return f"https://portal.thecourierguy.co.za/track?ref={clean_tracking}"
+
 # ==========================================
 # 13. STREAMLIT UI - MAIN FUNCTION
 # ==========================================
@@ -1556,13 +1714,13 @@ def main():
         if st.button("View All Open", key="btn_total_open", use_container_width=True, type="secondary"):
             st.session_state.active_filter = "All"
             st.rerun()
-    
+
     with metric_cols[1]:
         st.markdown(f"<div class='metric-card' title='Show RMAs with Pending status'><div class='count'>{counts.get('Pending', 0)}</div><div class='label'>Pending</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
         if st.button("View Pending", key="btn_pending", use_container_width=True, type="secondary"):
             st.session_state.active_filter = "Pending Requests"
             st.rerun()
-    
+
     with metric_cols[2]:
         st.markdown(f"<div class='metric-card' title='Show RMAs with tracking status Out for delivery or Routing delivery'><div class='count'>{counts.get('In Transit', 0)}</div><div class='label'>In Transit</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
         if st.button("View In Transit", key="btn_in_transit", use_container_width=True, type="secondary"):
@@ -1619,42 +1777,42 @@ def main():
             st.session_state.active_filter = "Courier Cancelled"
             st.rerun()
     
-    # NO TRACKING
-    with metric_cols3[1]:
-        st.markdown(f"<div class='metric-card' title='Filter by No Tracking'><div class='count'>{counts.get('No Tracking', 0)}</div><div class='label'>No Tracking</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_no_tracking", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "No Tracking"
-            st.rerun()
-    
-    # RESOLUTION ACTIONED
-    with metric_cols3[2]:
-        st.markdown(f"<div class='metric-card' title='Filter by Resolution Actioned'><div class='count'>{counts.get('Resolution Actioned', 0)}</div><div class='label'>Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_res_actioned", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Resolution Actioned"
-            st.rerun()
-    
-    # NO RESOLUTION ACTIONED
-    with metric_cols3[3]:
-        st.markdown(f"<div class='metric-card' title='Filter by No Resolution Actioned'><div class='count'>{counts.get('No Resolution Actioned', 0)}</div><div class='label'>No Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_no_res_actioned", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "No Resolution Actioned"
-            st.rerun()
+        # NO TRACKING
+        with metric_cols3[1]:
+            st.markdown(f"<div class='metric-card' title='Filter by No Tracking'><div class='count'>{counts.get('No Tracking', 0)}</div><div class='label'>No Tracking</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+            if st.button("Filter", key="btn_no_tracking", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "No Tracking"
+                st.rerun()
+        
+        # RESOLUTION ACTIONED
+        with metric_cols3[2]:
+            st.markdown(f"<div class='metric-card' title='Filter by Resolution Actioned'><div class='count'>{counts.get('Resolution Actioned', 0)}</div><div class='label'>Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+            if st.button("Filter", key="btn_res_actioned", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "Resolution Actioned"
+                st.rerun()
+        
+        # NO RESOLUTION ACTIONED
+        with metric_cols3[3]:
+            st.markdown(f"<div class='metric-card' title='Filter by No Resolution Actioned'><div class='count'>{counts.get('No Resolution Actioned', 0)}</div><div class='label'>No Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
+            if st.button("Filter", key="btn_no_res_actioned", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "No Resolution Actioned"
+                st.rerun()
 
-    # Search bar and View All button
-    st.markdown("---")
-    sc1, sc3 = st.columns([9, 1], vertical_alignment="center")
-    with sc1:
-        st.text_input(
-            "Search",
-            placeholder="🔍 Search Order, RMA, or Tracking...",
-            label_visibility="collapsed",
-            key="search_query_input",
-        )
-    with sc3:
-        if st.button("📋 View All", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "All"
-            clear_all_filters()
-            st.rerun()
+        # Search bar and View All button
+        st.markdown("---")
+        sc1, sc3 = st.columns([9, 1], vertical_alignment="center")
+        with sc1:
+            st.text_input(
+                "Search",
+                placeholder="🔍 Search Order, RMA, or Tracking...",
+                label_visibility="collapsed",
+                key="search_query_input",
+            )
+        with sc3:
+            if st.button("📋 View All", use_container_width=True, type="secondary"):
+                st.session_state.active_filter = "All"
+                clear_all_filters()
+                st.rerun()
 
     # Additional filters expander
     with st.expander("Additional filters", expanded=False):
@@ -1698,7 +1856,7 @@ def main():
     df_filtered = apply_filters(df_enriched)
     df_filtered = apply_additional_filters(df_filtered)
     
-    # Display columns
+    # Display columns - UPDATED WITH NEW COLUMNS
     display_cols = [
         "No",
         "RMA ID",
@@ -1710,6 +1868,8 @@ def main():
         "Approved date",
         "Received date",
         "Days since requested",
+        "Days since credit",      # NEW COLUMN
+        "Last RMA Update",        # NEW COLUMN
         "resolutionType",
         "Resolution actioned",
         "Is_tracking_updated",
@@ -1720,7 +1880,7 @@ def main():
         display_df = df_filtered.copy()
         display_df.insert(0, "No", range(1, len(display_df) + 1))
         
-        # Rename columns for display
+        # Rename columns for display - UPDATED WITH NEW COLUMNS
         display_df = display_df.rename(columns={
             "rma_id": "RMA ID",
             "order_name": "Order",
@@ -1731,6 +1891,8 @@ def main():
             "approved_date": "Approved date",
             "received_date": "Received date",
             "days_since_requested": "Days since requested",
+            "days_since_credit": "Days since credit",      # NEW
+            "last_rma_update": "Last RMA Update",          # NEW
             "resolution_type": "resolutionType",
             "resolution_actioned": "Resolution actioned",
         })
@@ -1749,9 +1911,8 @@ def main():
             lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-"
         )
         
-        # Create tracking links - always use The Courier Guy portal for display
-        # The URL is now the value of the 'Tracking Number' column, and the display text is handled by LinkColumn
-        display_df["Tracking Number"] = display_df["Tracking Number"].apply(lambda tn: f"https://portal.thecourierguy.co.za/track?ref={tn}" if tn else "-")
+        # Create tracking links - using the new function that handles the update indicator
+        display_df["Tracking Number"] = display_df["Tracking Number"].apply(create_tracking_url)
         
         render_data_table(display_df, display_cols)
     else:
@@ -1761,6 +1922,7 @@ def main():
 def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     """Renders the main data table with all interactions."""
     
+    # UPDATED base_column_config with new columns
     base_column_config = {
         "No": st.column_config.TextColumn("No"),
         "RMA ID": st.column_config.LinkColumn(
@@ -1769,12 +1931,19 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         ),
         "Order": st.column_config.TextColumn("Order"),
         "Current Status": st.column_config.TextColumn("Current Status"),
-        "Tracking Number": st.column_config.LinkColumn("Tracking Number", display_text=r".*ref=(OPT-.*)", help="Click to track on The Courier Guy portal"),
+        "Tracking Number": st.column_config.LinkColumn("Tracking Number", 
+            display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator
+            help="Click to track on The Courier Guy portal. ↻ indicates tracking was updated"),
         "Tracking Status": st.column_config.TextColumn("Tracking Status"),
         "Requested date": st.column_config.TextColumn("Requested date"),
         "Approved date": st.column_config.TextColumn("Approved date"),
         "Received date": st.column_config.TextColumn("Received date"),
-        "Days since requested": st.column_config.NumberColumn("Days since requested", help="Number of days since the RMA was requested."),
+        "Days since requested": st.column_config.NumberColumn("Days since requested", 
+            help="Number of days since the RMA was requested."),
+        "Days since credit": st.column_config.NumberColumn("Days since credit", 
+            help="Number of days since credit/refund was issued."),  # NEW COLUMN
+        "Last RMA Update": st.column_config.TextColumn("Last RMA Update",
+            help="Most recent comment from RMA timeline in format: dd-mm-yy hh:mm - [comment]"),  # NEW COLUMN
         "resolutionType": st.column_config.TextColumn("resolutionType"),
         "Resolution actioned": st.column_config.TextColumn("Resolution actioned"),
         "Is_tracking_updated": st.column_config.TextColumn("Is_tracking_updated"),
@@ -1795,7 +1964,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
 
     link_column_configs = {
         "RMA ID": {"display_text": r"rmaid=([^&]*)"},
-        "Tracking Number": {"display_text": r".*ref=(OPT-.*)"},
+        "Tracking Number": {"display_text": r"(OPT-[^↻\s]*)"},  # Updated to handle update indicator
     }
 
     if st.session_state.get("table_autosize"):
@@ -1909,7 +2078,6 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
 
     # Apply styling
     # We need the original data for conditions, so we style `display_df` and then select columns.
-    styled_table = display_df.style.apply(dataframe_styler, axis=None)
     # Create a copy for styling and drop the complex 'json_data' column to prevent Arrow errors.
     df_for_styling = display_df.copy()
     if 'json_data' in df_for_styling.columns:
