@@ -723,6 +723,10 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
         logger.warning(f"Parcel Ninja scraper returned N/A for tracking {tracking_number}")
         return "N/A"
 
+    # Always return the scraped status, even if it's "N/A" or an error message.
+    # The enrichment function will handle how to display it.
+    logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
+    return scraped_status
 
 @st.cache_data(ttl=43200, show_spinner=False)
 def fetch_and_cache_data() -> pd.DataFrame:
