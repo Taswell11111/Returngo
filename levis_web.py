@@ -701,12 +701,13 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
     The Courier Guy portal URL is kept for display purposes only.
     """
     shipments = safe_get(rma_data, "shipments", [])
-    if not shipments:
-        logger.debug("get_shipment_status: No shipments array in RMA data.")
+    if not shipments or not isinstance(shipments, list):
+        logger.debug("get_shipment_status: No valid shipments array in RMA data.")
         return None
 
-    tracking_number = safe_get(shipments, "0.trackingNumber")
-    logger.debug(f"get_shipment_status: tracking_number={tracking_number}")
+    # Correctly access the tracking number from the first shipment
+    tracking_number = safe_get(shipments[0], "trackingNumber") if len(shipments) > 0 else None
+    logger.debug(f"get_shipment_status: extracted tracking_number='{tracking_number}'")
 
     if not tracking_number:
         logger.debug("get_shipment_status: No tracking number found in shipments.")
@@ -715,13 +716,6 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
     # Always use Parcel Ninja Optimise URL for scraping
     logger.info(f"Using Parcel Ninja scraper for tracking number: {tracking_number}")
     scraped_status = scrape_parcel_ninja_status(tracking_number)
-    
-    if scraped_status and scraped_status != "N/A":
-        logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
-        return scraped_status
-    else:
-        logger.warning(f"Parcel Ninja scraper returned N/A for tracking {tracking_number}")
-        return "N/A"
 
     # Always return the scraped status, even if it's "N/A" or an error message.
     # The enrichment function will handle how to display it.
