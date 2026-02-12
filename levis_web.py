@@ -939,26 +939,21 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         # Correctly handle None vs. string 'None'
         courier_status_val = row.get("courier_status")
         courier_status = str(courier_status_val).strip() if courier_status_val is not None else ""
-        
+
         logger.debug(f"Classifying tracking for RMA with status '{rma_status}', tracking_number '{tracking_number}', and scraped courier_status '{courier_status}'")
-    
-        if not tracking_number or tracking_number == "-": 
+
+        if not tracking_number or tracking_number == "-":
             logger.debug("Result: No tracking number.")
             return "No tracking number"
-    
+
         # If a valid pre-scraped status exists, use it.
         # A valid status is not None, not an empty string, and not 'N/A'.
         if courier_status and courier_status not in ["N/A", "None"]:
             logger.debug(f"Result: Using scraped status '{courier_status}'.")
             return courier_status
-        
-        # If pre-scraped status is invalid, try scraping now
-        logger.debug(f"Pre-scraped status was '{courier_status}'. Attempting on-the-fly scrape for {tracking_number}.")
-        live_scraped_status = scrape_parcel_ninja_status(tracking_number)
 
-        # The scrape function now returns descriptive statuses, so we just return its result.
-        logger.debug(f"Result: On-the-fly scrape returned: '{live_scraped_status}'.")
-        return live_scraped_status
+        # If no valid pre-scraped status exists, return a default. Do NOT scrape here.
+        return "Status not scraped"
 
     df["tracking_status"] = df.apply(classify_tracking_status, axis=1)
 
