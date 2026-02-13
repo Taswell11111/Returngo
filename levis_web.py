@@ -260,6 +260,25 @@ def get_requests_session() -> requests.Session:
     session.mount("http://", adapter)
     return session
 
+def get_parcel_session() -> requests.Session:
+    """Creates a dedicated session for the Parcel Ninja scraper with retries."""
+    session = getattr(threading.local(), "parcel_session", None)
+    if session is not None:
+        return session
+
+    session = requests.Session()
+    retry_strategy = Retry(
+        total=3,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        backoff_factor=1,
+        respect_retry_after_header=True,
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    session.mount("https://", adapter)
+    _thread_local.parcel_session = session
+    return session
+
 
 def update_rate_limit_info(response_headers: Mapping[str, str]):
     """Updates the global rate limit state from response headers."""
@@ -633,7 +652,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         # Enhanced pattern to find the status, even with surrounding HTML
         patterns = [
             # It looks for the date/time, then a tab, then captures the status text before the next tag or newline.
-            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(?:<[^>]+>)*\s*([^<\n]+)', re.MULTILINE),
+            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(?:<[^>]+>)*\s*([^<]+)', re.MULTILINE),
             re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+?)(?=\n|$)', re.MULTILINE)
         ]
         
@@ -753,6 +772,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
     # 1. Fetch RMA lists for all active statuses
     all_rmas_list = []
     for i, status_val in enumerate(ACTIVE_STATUSES):
+        # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
         progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text)
         logger.info(f"Fetching RMAs with status: {status_val}")
@@ -845,8 +865,68 @@ def fetch_and_cache_data() -> pd.DataFrame:
     return df
 
 
+def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Takes a dataframe, re-scrapes courier status for relevant RMAs without clearing the cache,
+    and returns an updated dataframe. This function does NOT call the ReturnGo API.
+    """
+    if df.empty:
+        return df
+
+    df_to_update = df.copy()
+    
+    # Identify rows to scrape: Approved or Received status with a tracking number
+    mask = (df_to_update['status'].str.lower().isin(['approved', 'received'])) & \
+           (df_to_update['tracking_number'].notna()) & \
+           (df_to_update['tracking_number'] != '') & \
+           (df_to_update['tracking_number'] != '-')
+
+    rmas_to_scrape = df_to_update[mask]
+    
+    if rmas_to_scrape.empty:
+        append_ops_log("No applicable RMAs found to refresh courier status.")
+        return df_to_update
+
+    append_ops_log(f"Refreshing courier status for {len(rmas_to_scrape)} RMAs...")
+    progress_bar = st.progress(0, text=f"Starting refresh for {len(rmas_to_scrape)} RMAs...")
+
+    # Use a thread pool to scrape concurrently
+    def scrape_and_get_status(tracking_number):
+        # The scrape function already cleans the indicator, so we can pass it directly
+        return tracking_number, scrape_parcel_ninja_status(tracking_number)
+
+    # Get unique tracking numbers to avoid redundant scraping
+    tracking_numbers_to_scrape = rmas_to_scrape['tracking_number'].unique().tolist()
+    
+    new_statuses = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        future_to_tn = {executor.submit(scrape_and_get_status, tn): tn for tn in tracking_numbers_to_scrape}
+        
+        for i, future in enumerate(concurrent.futures.as_completed(future_to_tn)):
+            tn, status = future.result()
+            if status:
+                new_statuses[tn] = status
+            if len(tracking_numbers_to_scrape) > 0:
+                progress_bar.progress((i + 1) / len(tracking_numbers_to_scrape), text=f"Scraping... ({i+1}/{len(tracking_numbers_to_scrape)})")
+
+    # Update the dataframe. A map is more efficient than iterating rows.
+    df_to_update['courier_status'] = df_to_update['tracking_number'].map(new_statuses).fillna(df_to_update['courier_status'])
+
+    # Also update the json_data blob, as other functions might read from it.
+    def update_json_data(row):
+        if row['tracking_number'] in new_statuses and isinstance(row['json_data'], dict):
+            row['json_data']['courier_status'] = new_statuses[row['tracking_number']]
+        return row['json_data']
+    df_to_update['json_data'] = df_to_update.apply(update_json_data, axis=1)
+    
+    progress_bar.progress(1.0, text="Refresh complete!")
+    append_ops_log(f"Successfully refreshed status for {len(new_statuses)} unique tracking numbers.")
+    time.sleep(1) # Let user see the "complete" message
+    
+    return df_to_update
 
 # ==========================================
+# 7. DATA FRAME ENRICHMENT
 # 8. DATA FRAME ENRICHMENT
 # ==========================================
 def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
@@ -938,7 +1018,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     df["days_since_requested"] = df["requested_date"].apply(compute_days_since)
 
-    def classify_tracking_status(row):
+    def format_tracking_status_for_display(row):
         """
         Classifies the tracking status based on courier_status and RMA status.
         Returns the full event string in format: "Day, DD Mon HH:MM | Status" or "N/A"
@@ -964,20 +1044,16 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         # If no valid pre-scraped status exists, return a default. Do NOT scrape here.
         return "Status not scraped"
 
-    df["tracking_status"] = df.apply(classify_tracking_status, axis=1)
+    df["tracking_status"] = df.apply(format_tracking_status_for_display, axis=1)
 
     df["DisplayTrack"] = df.apply(
         lambda r: bool(r.get("tracking_number")) and r.get("status", "").lower() in ["approved", "received"],
         axis=1
     )
 
-    df["Is_tracking_updated"] = df["json_data"].apply(has_tracking_update_comment)
+    df["is_tracking_updated"] = df["json_data"].apply(has_tracking_update_comment)
 
     df["is_cc"] = df["tracking_status"].str.lower().str.contains("cancelled", case=False, na=False)
-    df["is_fg"] = df.apply(
-        lambda r: (r.get("status", "").lower() in ["approved", "received"]) and not r.get("DisplayTrack", False),
-        axis=1
-    )
 
     def detect_failures(row):
         failures = []
@@ -986,6 +1062,10 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         resolution_actioned = row.get("resolution_actioned", "")
 
         if "cancelled" in tracking_status.lower():
+            failures.append("COURIER_CANCELLED")
+        
+        # A key failure: an approved/received RMA that is missing a tracking number
+        if status.lower() in ["approved", "received"] and not str(row.get("tracking_number", "")).strip():
             failures.append("COURIER_CANCELLED")
         if status.lower() == "received" and resolution_actioned.lower() != "yes":
             failures.append("NO_RESOLUTION")
@@ -1029,7 +1109,10 @@ def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
     counts_dict["Submitted"] = len(df[(df["status"].str.lower() == "approved") & (df["tracking_status"].str.lower().str.contains("submitted to courier", na=False))])
     counts_dict["Delivered"] = len(df[(df["status"].str.lower() == "approved") & (df["tracking_status"].str.lower().str.contains("delivered", na=False))])
     counts_dict["Courier Cancelled"] = len(df[df["is_cc"]])
-    counts_dict["No Tracking"] = len(df[(df["tracking_number"] == "") | (df["tracking_status"] == "N/A")])
+    counts_dict["No Tracking"] = len(df[
+        (df["status"].str.lower().isin(["approved", "received"])) &
+        ((df["tracking_number"] == "") | (df["tracking_number"] == "-"))
+    ])
 
     # Resolution
     counts_dict["Resolution Actioned"] = len(df[df["resolution_actioned"].str.lower() == "yes"])
@@ -1038,7 +1121,7 @@ def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
     ])
 
     # Issues
-    counts_dict["Issues"] = len(df[df["failures"] != ""])
+    counts_dict["Issues"] = counts_dict["No Tracking"] + counts_dict["Courier Cancelled"] + counts_dict.get("Flagged", 0)
 
     # Flagged
     counts_dict["Flagged"] = int(df["is_flagged"].sum())
@@ -1046,7 +1129,7 @@ def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
     return counts_dict
 
 # ==========================================
-# 9. STREAMLIT UI - OPS LOG
+# 8. STREAMLIT UI - OPS LOG
 # ==========================================
 def append_ops_log(message: str):
     """Appends a message to the in-memory ops log for display."""
@@ -1076,7 +1159,7 @@ def show_ops_log():
     )
 
 # ==========================================
-# 10. STREAMLIT UI - DIALOGS
+# 9. STREAMLIT UI - DIALOGS
 # ==========================================
 @st.dialog("RMA Actions", width="large")
 def show_rma_actions_dialog(row_data: pd.Series):
@@ -1182,41 +1265,41 @@ def show_data_table_log():
         st.rerun()
 
 # ==========================================
-# 11. STREAMLIT UI - FILTER LOGIC
+# 10. STREAMLIT UI - FILTER LOGIC
 # ==========================================
 def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
     """
     Applies active filters from session_state to the dataframe.
     """
-    if df.empty:
+    if df.empty or not st.session_state.active_filters:
         return df
 
-    filtered = df.copy()
-    active_filter = st.session_state.get("active_filter", "All")
-
-    if active_filter == "All":
-        return filtered
+    combined_mask = pd.Series(False, index=df.index)
 
     # Map filter names to conditions
     filter_map = {
         "Pending Requests": lambda d: d["status"].str.lower() == "pending",
         "Received": lambda d: d["status"].str.lower() == "received",
         "Courier Cancelled": lambda d: d["tracking_status"].str.lower().str.contains("courier cancelled", na=False),
-        "Approved > Submitted": lambda d: (d["status"].str.lower() == "approved") & (d["tracking_status"].str.lower().str.contains("submitted to courier", na=False)),
-        "Approved > Delivered": lambda d: (d["status"].str.lower() == "approved") & (d["tracking_status"].str.lower().str.contains("delivered", na=False)),
-        "No Tracking": lambda d: (d["tracking_status"].str.lower() == "no tracking number") | (d["tracking_status"] == "N/A"),
+        "Approved > Submitted": lambda d: (d["status"].str.lower() == "approved") & d["tracking_status"].str.lower().str.contains("submitted to courier", na=False),
+        "Approved > Delivered": lambda d: (d["status"].str.lower() == "approved") & d["tracking_status"].str.lower().str.contains("delivered", na=False),
+        "No Tracking": lambda d: (d["status"].str.lower().isin(["approved", "received"])) & ((d["tracking_number"] == "") | (d["tracking_number"] == "-")),
         "Resolution Actioned": lambda d: d["resolution_actioned"].str.lower() == "yes",
         "No Resolution Actioned": lambda d: (d["status"].str.lower() == "received") & (d["resolution_actioned"].str.lower() != "yes"),
         "In Transit": lambda d: d["tracking_status"].str.lower().str.contains("routing delivery|out for delivery", na=False),
-        "Issues": lambda d: d["failures"] != "",
+        "Issues": lambda d: (
+            ((d["status"].str.lower().isin(["approved", "received"])) & ((d["tracking_number"] == "") | (d["tracking_number"] == "-"))) |
+            (d["tracking_status"].str.lower().str.contains("courier cancelled", na=False)) |
+            (d["is_flagged"])
+        ),
         "Flagged": lambda d: d["is_flagged"],
     }
 
-    if active_filter in filter_map:
-        mask = filter_map[active_filter](filtered)
-        filtered = filtered[mask]
+    for active_filter in st.session_state.active_filters:
+        if active_filter in filter_map:
+            combined_mask |= filter_map[active_filter](df)
 
-    return filtered
+    return df[combined_mask]
 
 
 def apply_additional_filters(df: pd.DataFrame) -> pd.DataFrame:
@@ -1270,9 +1353,20 @@ def clear_all_filters():
     st.session_state.actioned_multi = []
     st.session_state.tracking_multi = []
     st.session_state.search_query_input = ""
+    st.session_state.active_filters = set()
+
+def toggle_filter(filter_name: str):
+    """Adds or removes a filter from the active set."""
+    if "active_filters" not in st.session_state:
+        st.session_state.active_filters = set()
+    
+    if filter_name in st.session_state.active_filters:
+        st.session_state.active_filters.remove(filter_name)
+    else:
+        st.session_state.active_filters.add(filter_name)
 
 # ==========================================
-# 12. STREAMLIT UI - CSS STYLING
+# 11. STREAMLIT UI - CSS STYLING
 # ==========================================
 def inject_custom_css():
     """Injects custom CSS for enhanced UI styling."""
@@ -1364,6 +1458,11 @@ def inject_custom_css():
         .metric-card:hover {
             transform: translateY(-5px);
             box-shadow: 0 8px 12px rgba(0, 0, 0, 0.5);
+        }
+        
+        .metric-card.selected {
+            border: 2px solid #00ff00;
+            box-shadow: 0 0 15px rgba(0, 255, 0, 0.5);
         }
         
         .metric-card .count {
@@ -1504,8 +1603,31 @@ def create_tracking_url(tracking_number: str) -> str:
     clean_tracking = tracking_number.replace(" ↻", "").strip()
     return f"https://portal.thecourierguy.co.za/track?ref={clean_tracking}"
 
+def render_metric_card(column, label: str, count_key: str, filter_name: str, help_text: str = ""):
+    """Renders a single metric card and handles its click logic."""
+    count = counts.get(count_key, 0)
+    is_selected = filter_name in st.session_state.active_filters
+    
+    card_class = "metric-card selected" if is_selected else "metric-card"
+    
+    with column:
+        st.markdown(
+            f"""
+            <div class='{card_class}' title='{help_text}'>
+                <div class='count'>{count}</div>
+                <div class='label'>{label}</div>
+                <div class='updated'>Click to filter</div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+        # Use an invisible button overlay for the click action
+        if st.button(f"__btn_{filter_name}", key=f"btn_{filter_name}", use_container_width=True, type="secondary"):
+            toggle_filter(filter_name)
+            st.rerun()
+
 # ==========================================
-# 13. STREAMLIT UI - MAIN FUNCTION
+# 12. STREAMLIT UI - MAIN FUNCTION
 # ==========================================
 def main():
     """Main Streamlit application entry point."""
@@ -1542,8 +1664,8 @@ def main():
     inject_custom_css()
 
     # Initialize session state
-    if "active_filter" not in st.session_state:
-        st.session_state.active_filter = "All"
+    if "active_filters" not in st.session_state:
+        st.session_state.active_filters = set()
     if "last_sync_time" not in st.session_state:
         st.session_state.last_sync_time = None
     if "ops_log" not in st.session_state:
@@ -1552,6 +1674,8 @@ def main():
         st.session_state.user_settings = load_user_settings()
     if "performance_metrics" not in st.session_state:
         st.session_state.performance_metrics = load_performance_metrics()
+    if 'rma_df' not in st.session_state:
+        st.session_state.rma_df = None
 
     # Top header with blue-red gradient and sparkles
     st.markdown(
@@ -1620,6 +1744,7 @@ def main():
         if st.button("🔄 Clear Cache & Full Refresh", use_container_width=True, help="Clears all local data and fetches the latest from the API.", key="btn_clear_cache"):
             with st.spinner("Clearing cache and refreshing data..."):
                 st.cache_data.clear()
+                st.session_state.rma_df = None
                 append_ops_log("Cache cleared. Fetching fresh data.")
             st.success("Cache cleared! Data will refresh.")
             st.rerun()
@@ -1636,10 +1761,15 @@ def main():
             st.rerun()
 
         if st.button("🚚 Fetch latest courier status", use_container_width=True, help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs."):
-            with st.spinner("Re-scraping all courier statuses..."):
-                st.cache_data.clear() # This will force a full refresh, including scraping
-            append_ops_log("Forcing courier status refresh for all active RMAs.")
-            st.rerun()
+            if st.session_state.rma_df is not None and not st.session_state.rma_df.empty:
+                with st.spinner("Re-scraping all courier statuses..."):
+                    # This new function does the work without calling ReturnGo
+                    updated_df = force_courier_status_refresh(st.session_state.rma_df)
+                    st.session_state.rma_df = updated_df
+                append_ops_log("Courier status refresh complete.")
+                st.rerun()
+            else:
+                st.warning("No data loaded to refresh. Please do a full refresh first.")
 
         st.markdown("---")
         
@@ -1694,7 +1824,11 @@ def main():
         st.markdown("</div>", unsafe_allow_html=True)
 
     # Main content area
-    df_raw = fetch_and_cache_data()
+    if st.session_state.rma_df is None:
+        st.session_state.rma_df = fetch_and_cache_data()
+    
+    df_raw = st.session_state.rma_df
+
     df_enriched = enrich_rma_dataframe(df_raw)
     counts = compute_counts(df_enriched)
 
@@ -1731,111 +1865,43 @@ def main():
     # Create metric cards in grid layout
     metric_cols = st.columns(4)
     
-    # First row: Total Open, Pending, In Transit, Received
-    with metric_cols[0]:
-        st.markdown(f"<div class='metric-card' title='Show all open RMAs'><div class='count'>{counts.get('Total Open', 0)}</div><div class='label'>Total Open</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
-        if st.button("View All Open", key="btn_total_open", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "All"
-            st.rerun()
-
-    with metric_cols[1]:
-        st.markdown(f"<div class='metric-card' title='Show RMAs with Pending status'><div class='count'>{counts.get('Pending', 0)}</div><div class='label'>Pending</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
-        if st.button("View Pending", key="btn_pending", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Pending Requests"
-            st.rerun()
-
-    with metric_cols[2]:
-        st.markdown(f"<div class='metric-card' title='Show RMAs with tracking status Out for delivery or Routing delivery'><div class='count'>{counts.get('In Transit', 0)}</div><div class='label'>In Transit</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
-        if st.button("View In Transit", key="btn_in_transit", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "In Transit"
-            st.rerun()
-
-    with metric_cols[3]:
-        st.markdown(f"<div class='metric-card' title='Filter by Received'><div class='count'>{counts.get('Received', 0)}</div><div class='label'>Received</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_received", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Received"
-            st.rerun()
+    render_metric_card(metric_cols[0], "Total Open", "Total Open", "All", "Shows all open RMAs.")
+    render_metric_card(metric_cols[1], "Pending", "Pending", "Pending Requests", "Filters for RMAs with 'Pending' status.")
+    render_metric_card(metric_cols[2], "In Transit", "In Transit", "In Transit", "Filters for RMAs currently in transit.")
+    render_metric_card(metric_cols[3], "Received", "Received", "Received", "Filters for RMAs marked as 'Received'.")
 
     # Additional metric cards
     st.markdown("---")
     
     metric_cols2 = st.columns(4)
 
-    # ISSUES
-    with metric_cols2[0]:
-        issues_count = counts.get('Issues', 0)
-        st.markdown(f"<div class='metric-card' title='Issues include: Courier Cancelled, No Resolution Actioned'><div class='count'>{issues_count}</div><div class='label'>Issues ⓘ</div><div class='updated'>Updated just now</div></div>", unsafe_allow_html=True)
-        if st.button("View Issues", key="btn_issues", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Issues"
-            st.rerun()
-
-    # FLAGGED
-    with metric_cols2[1]:
-        st.markdown(f"<div class='metric-card' title='Filter by Flagged Comments'><div class='count'>{counts.get('Flagged', 0)}</div><div class='label'>Flagged</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_flagged", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Flagged"
-            st.rerun()
-
-    # APPROVED > SUBMITTED
-    with metric_cols2[2]:
-        st.markdown(f"<div class='metric-card' title='Filter by Approved > Submitted'><div class='count'>{counts.get('Submitted', 0)}</div><div class='label'>Approved > Submitted</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_submitted", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Approved > Submitted"
-            st.rerun()
-
-    # APPROVED > DELIVERED
-    with metric_cols2[3]:
-        st.markdown(f"<div class='metric-card' title='Filter by Approved > Delivered'><div class='count'>{counts.get('Delivered', 0)}</div><div class='label'>Approved > Delivered</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_delivered", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Approved > Delivered"
-            st.rerun()
+    render_metric_card(metric_cols2[0], "Issues", "Issues", "Issues", "Filters for RMAs with identified issues (e.g., No Tracking, Flagged).")
+    render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.")
+    render_metric_card(metric_cols2[2], "Approved > Submitted", "Submitted", "Approved > Submitted", "Approved RMAs with 'Submitted to Courier' status.")
+    render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.")
 
     # Third row
     metric_cols3 = st.columns(4)
     
-    # COURIER CANCELLED
-    with metric_cols3[0]:
-        st.markdown(f"<div class='metric-card' title='Filter by Courier Cancelled'><div class='count'>{counts.get('Courier Cancelled', 0)}</div><div class='label'>Courier Cancelled</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-        if st.button("Filter", key="btn_courier_cancelled", use_container_width=True, type="secondary"):
-            st.session_state.active_filter = "Courier Cancelled"
-            st.rerun()
-    
-        # NO TRACKING
-        with metric_cols3[1]:
-            st.markdown(f"<div class='metric-card' title='Filter by No Tracking'><div class='count'>{counts.get('No Tracking', 0)}</div><div class='label'>No Tracking</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-            if st.button("Filter", key="btn_no_tracking", use_container_width=True, type="secondary"):
-                st.session_state.active_filter = "No Tracking"
-                st.rerun()
-        
-        # RESOLUTION ACTIONED
-        with metric_cols3[2]:
-            st.markdown(f"<div class='metric-card' title='Filter by Resolution Actioned'><div class='count'>{counts.get('Resolution Actioned', 0)}</div><div class='label'>Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-            if st.button("Filter", key="btn_res_actioned", use_container_width=True, type="secondary"):
-                st.session_state.active_filter = "Resolution Actioned"
-                st.rerun()
-        
-        # NO RESOLUTION ACTIONED
-        with metric_cols3[3]:
-            st.markdown(f"<div class='metric-card' title='Filter by No Resolution Actioned'><div class='count'>{counts.get('No Resolution Actioned', 0)}</div><div class='label'>No Resolution Actioned</div><div class='updated'>Updated just now 🔄</div></div>", unsafe_allow_html=True)
-            if st.button("Filter", key="btn_no_res_actioned", use_container_width=True, type="secondary"):
-                st.session_state.active_filter = "No Resolution Actioned"
-                st.rerun()
+    render_metric_card(metric_cols3[0], "Courier Cancelled", "Courier Cancelled", "Courier Cancelled", "Shipments cancelled by the courier.")
+    render_metric_card(metric_cols3[1], "No Tracking", "No Tracking", "No Tracking", "Approved/Received RMAs missing a tracking number.")
+    render_metric_card(metric_cols3[2], "Resolution Actioned", "Resolution Actioned", "Resolution Actioned", "RMAs where a refund or exchange has been processed.")
+    render_metric_card(metric_cols3[3], "No Resolution Actioned", "No Resolution Actioned", "No Resolution Actioned", "Received RMAs awaiting a resolution action.")
 
         # Search bar and View All button
-        st.markdown("---")
-        sc1, sc3 = st.columns([8, 2], vertical_alignment="center")
-        with sc1:
-            st.text_input(
-                "Search",
-                placeholder="🔍 Search Order, RMA, or Tracking...",
-                label_visibility="collapsed",
-                key="search_query_input",
-            )
-        with sc3: # This was incorrectly nested before
-            if st.button("📋 View All", use_container_width=True, type="secondary"):
-                st.session_state.active_filter = "All"
-                clear_all_filters()
-                st.rerun()
+    st.markdown("---")
+    sc1, sc3 = st.columns([8, 2], vertical_alignment="center")
+    with sc1:
+        st.text_input(
+            "Search",
+            placeholder="🔍 Search Order, RMA, or Tracking...",
+            label_visibility="collapsed",
+            key="search_query_input",
+        )
+    with sc3:
+        if st.button("📋 Clear All Filters", use_container_width=True, type="secondary"):
+            clear_all_filters()
+            st.rerun()
 
     # Additional filters expander
     with st.expander("Additional filters", expanded=False):
@@ -1869,10 +1935,10 @@ def main():
     st.subheader("RMA Data Table")
     
     # Show active filter
-    if st.session_state.active_filter != "All":
-        st.info(f"Active Filter: **{st.session_state.active_filter}**")
+    if st.session_state.active_filters:
+        st.info(f"Active Filters: **{', '.join(st.session_state.active_filters)}**")
         if st.button("Clear Filter"):
-            st.session_state.active_filter = "All"
+            clear_all_filters()
             st.rerun()
 
     # Apply both main filter and additional filters
@@ -1895,7 +1961,7 @@ def main():
         "resolutionType",
         "Days since credit",      # MOVED & will be an integer
         "Resolution actioned",
-        "Is_tracking_updated",
+        "is_tracking_updated",
         "failures",
     ]
 
@@ -1917,6 +1983,7 @@ def main():
             "days_since_credit": "Days since credit",      # MOVED
             "last_rma_update": "Last RMA Update",
             "resolution_type": "resolutionType",
+            "is_tracking_updated": "Is Tracking Updated",
             "resolution_actioned": "Resolution actioned",
         })
         
@@ -1926,8 +1993,8 @@ def main():
                 display_df[col] = display_df[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
         
         # Add placeholder columns if missing
-        if "Is_tracking_updated" not in display_df.columns:
-            display_df["Is_tracking_updated"] = "-"
+        if "Is Tracking Updated" not in display_df.columns:
+            display_df["Is Tracking Updated"] = "-"
         
         # Create RMA ID links
         display_df["RMA ID"] = display_df["RMA ID"].apply(
@@ -1971,7 +2038,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             help="Most recent comment from RMA timeline in format: dd-mm-yy hh:mm - [comment]"),  # NEW COLUMN
         "resolutionType": st.column_config.TextColumn("resolutionType"),
         "Resolution actioned": st.column_config.TextColumn("Resolution actioned"),
-        "Is_tracking_updated": st.column_config.TextColumn("Is_tracking_updated"),
+        "is_tracking_updated": st.column_config.TextColumn("Is Tracking Updated"),
         "failures": st.column_config.TextColumn("failures"),
     }
 
