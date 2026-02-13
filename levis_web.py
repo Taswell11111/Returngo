@@ -1632,6 +1632,8 @@ def render_metric_card(column, label: str, count_key: str, filter_name: str, hel
 # ==========================================
 def main():
     """Main Streamlit application entry point."""
+    global counts
+
     st.set_page_config(
         page_title="Levi's ReturnGO Ops Dashboard",
         page_icon="📦",
