@@ -276,7 +276,8 @@ def get_parcel_session() -> requests.Session:
     )
     adapter = HTTPAdapter(max_retries=retry_strategy)
     session.mount("https://", adapter)
-    _thread_local.parcel_session = session
+    # Initialize _thread_local if it doesn't exist
+    setattr(threading.local(), "parcel_session", session)
     return session
 
 
