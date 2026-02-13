@@ -1962,7 +1962,7 @@ def main():
         "resolutionType",
         "Days since credit",      # MOVED & will be an integer
         "Resolution actioned",
-        "is_tracking_updated",
+        "Is Tracking Updated",
         "failures",
     ]
 
@@ -2039,7 +2039,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             help="Most recent comment from RMA timeline in format: dd-mm-yy hh:mm - [comment]"),  # NEW COLUMN
         "resolutionType": st.column_config.TextColumn("resolutionType"),
         "Resolution actioned": st.column_config.TextColumn("Resolution actioned"),
-        "is_tracking_updated": st.column_config.TextColumn("Is Tracking Updated"),
+        "Is Tracking Updated": st.column_config.TextColumn("Is Tracking Updated"),
         "failures": st.column_config.TextColumn("failures"),
     }
 
