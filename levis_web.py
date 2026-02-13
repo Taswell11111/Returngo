@@ -1456,11 +1456,6 @@ def inject_custom_css():
             margin-bottom: 10px;
         }
         
-        .metric-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 8px 12px rgba(0, 0, 0, 0.5);
-        }
-        
         .metric-card.selected {
             border: 2px solid #00ff00;
             box-shadow: 0 0 15px rgba(0, 255, 0, 0.5);
@@ -1483,6 +1478,15 @@ def inject_custom_css():
             font-size: 11px;
             color: #666666;
             margin-top: 5px;
+        }
+        
+        /* Wrapper for filter buttons to apply hover effect */
+        .filter-button-wrapper {
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .filter-button-wrapper:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 6px 10px rgba(0, 0, 0, 0.4);
         }
         
         /* Performance metrics inline */
@@ -1617,15 +1621,19 @@ def render_metric_card(column, label: str, count_key: str, filter_name: str, hel
             <div class='{card_class}' title='{help_text}'>
                 <div class='count'>{count}</div>
                 <div class='label'>{label}</div>
-                <div class='updated'>Click to filter</div>
             </div>
             """,
             unsafe_allow_html=True
         )
-        # Use an invisible button overlay for the click action
-        if st.button(f"__btn_{filter_name}", key=f"btn_{filter_name}", use_container_width=True, type="secondary"):
+        # Wrapper for hover effect
+        st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
+        
+        # Visible button for action
+        if st.button("Click to filter", key=f"btn_{filter_name}", use_container_width=True):
             toggle_filter(filter_name)
             st.rerun()
+            
+        st.markdown("</div>", unsafe_allow_html=True)
 
 # ==========================================
 # 12. STREAMLIT UI - MAIN FUNCTION
