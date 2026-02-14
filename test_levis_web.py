@@ -786,6 +786,33 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
     # The enrichment function will handle how to display it.
     logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
     return scraped_status
+
+def process_rma(rma_summary: dict) -> Optional[dict]:
+    """
+    Takes an RMA summary, fetches its full details, scrapes courier status,
+    and returns a dictionary ready for the DataFrame.
+    """
+    rma_id = rma_summary.get("rmaId")
+    if not rma_id:
+        return None
+
+    # Fetch full RMA details
+    rma_data = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+    if not rma_data:
+        logger.warning(f"Failed to fetch details for RMA {rma_id}. Skipping.")
+        return None
+
+    # Scrape courier status
+    # This function is designed to be thread-safe and efficient
+    courier_status = get_shipment_status(rma_data)
+
+    # Return a dictionary that will become a row in the DataFrame
+    return {
+        "rma_id": rma_id,
+        "status": rma_data.get("status"),
+        "courier_status": courier_status,
+        "json_data": rma_data
+    }
     
 def perform_full_sync() -> pd.DataFrame:
     """
