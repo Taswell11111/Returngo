@@ -613,6 +613,8 @@ def post_rma_comment(api_key: str, store_url: str, rma_id: str, comment_text: st
 
 def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, store_url: str) -> Tuple[bool, str]:
     """Update tracking number for a shipment."""
+    if not MY_API_KEY:
+        return False, "API key not configured"
     url = api_url(f"/shipment/{shipment_id}")
     headers = {
         "x-api-key": MY_API_KEY, "X-API-KEY": MY_API_KEY,
