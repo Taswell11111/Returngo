@@ -797,21 +797,27 @@ def process_rma(rma_summary: dict) -> Optional[dict]:
         return None
 
     # Fetch full RMA details
-    rma_data = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+    rma_data = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id) # pyright: ignore[reportArgumentType]
     if not rma_data:
         logger.warning(f"Failed to fetch details for RMA {rma_id}. Skipping.")
         return None
 
-    # Scrape courier status
-    # This function is designed to be thread-safe and efficient
-    courier_status = get_shipment_status(rma_data)
+    # The single RMA endpoint might nest the data under an 'rma' key.
+    # Un-nest it for consistent processing.
+    if "rma" in rma_data and isinstance(rma_data.get("rma"), dict):
+        processed_rma_data = rma_data["rma"]
+    else:
+        processed_rma_data = rma_data
+
+    # Scrape courier status from the (potentially un-nested) data
+    courier_status = get_shipment_status(processed_rma_data)
 
     # Return a dictionary that will become a row in the DataFrame
     return {
         "rma_id": rma_id,
-        "status": rma_data.get("status"),
+        "status": processed_rma_data.get("status"),
         "courier_status": courier_status,
-        "json_data": rma_data
+        "json_data": processed_rma_data
     }
     
 def perform_full_sync() -> pd.DataFrame:
@@ -896,7 +902,7 @@ def perform_incremental_sync(existing_df: pd.DataFrame) -> pd.DataFrame:
     """
     last_sync = load_last_sync_time()
     if not last_sync:
-        append_ops_log("No last sync time found. A full refresh is required.", level="warning")
+        append_ops_log("No last sync time found. A full refresh is required.")
         st.warning("No previous sync found. Please perform a 'Clear Cache & Full Refresh'.")
         time.sleep(2)
         return existing_df
