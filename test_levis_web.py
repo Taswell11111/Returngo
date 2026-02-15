@@ -1126,7 +1126,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     df["tracking_status"] = df.apply(format_tracking_status_for_display, axis=1)
 
     df["DisplayTrack"] = df.apply(
-        lambda r: bool(r.get("tracking_number")) and r.get("status", "").lower() in ["approved", "received"],
+        lambda r: bool(r.get("tracking_number")) and str(r.get("status", "")).lower() in ["approved", "received"],
         axis=1
     )
 
@@ -1136,7 +1136,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     def detect_failures(row):
         failures = []
-        status = row.get("status", "")
+        status = str(row.get("status", ""))
         tracking_status = row.get("tracking_status", "")
         resolution_actioned = row.get("resolution_actioned", "")
 
