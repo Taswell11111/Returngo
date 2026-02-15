@@ -640,6 +640,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
     """
     Scrapes the Parcel Ninja/Optimise website to get the latest tracking status.
     Returns the exact status line with the pipe format: "Day, DD Mon HH:MM | Status" or "N/A" if not found
+    Returns the full event line like "Day, DD Mon HH:MM | Status" or a fallback status.
     """
     if not tracking_number:
         logger.debug("scrape_parcel_ninja_status: No tracking number provided")
@@ -666,6 +667,8 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
             },
             timeout=10 # Reduced timeout for faster failure
         )
+        session = requests.Session()
+        response = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
         
         if response.status_code == 404:
             logger.warning(f"Tracking not found for {clean_tracking} (404)")
@@ -679,6 +682,8 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
         if 500 <= response.status_code <= 599:
             logger.warning(f"Service error for {clean_tracking} ({response.status_code})")
             return f"Scraping service error ({response.status_code})"
+        if response.status_code != 200:
+            return f"Scraping error ({response.status_code})"
         
         response.raise_for_status()
         html_content = response.text
@@ -692,6 +697,10 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
             re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(?:<[^>]+>)*\s*([^<]+)', re.MULTILINE),
             re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+?)(?=\n|$)', re.MULTILINE)
         ]
+        # This regex is designed to find the entire event line.
+        event_line_re = re.compile(
+            r"\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2}\s+.+"
+        )
         
         matches = []
         for i, pattern in enumerate(patterns):
@@ -710,10 +719,27 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
                             matches.append((date_part, status_part))
                 if matches:
                     break
+        matches = event_line_re.findall(html_content)
         
         if matches:
             # First match should be the most recent event
             date_part, status_part = matches[0]
+            # The first match is the most recent. Clean it up.
+            latest_line = html.unescape(matches[0]).strip()
+            # Replace multiple spaces with a single space for cleaner output
+            latest_line = re.sub(r'\s+', ' ', latest_line)
+            
+            # Try to reformat with a pipe for consistency
+            parts = latest_line.split(maxsplit=4)
+            if len(parts) >= 5:
+                date_time_part = " ".join(parts[:4])
+                status_part = parts[4]
+                formatted_event = f"{date_time_part} | {status_part}"
+                logger.info(f"Latest tracking event for {clean_tracking}: {formatted_event}")
+                return formatted_event
+            
+            logger.info(f"Latest tracking event (raw) for {clean_tracking}: {latest_line}")
+            return latest_line
 
             # Clean up the status part by removing any lingering HTML tags and extra whitespace
             clean_status = re.sub('<[^<]+?>', '', status_part).strip()
@@ -723,6 +749,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
             return latest_event
         
         # Fallback: Try to find any status-like text
+        # Fallback if the line regex fails
         status_patterns = [
             r'Courier\s+Cancelled',
             r'Delivered',
@@ -738,6 +765,9 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
                 status = status_match.group(0)
                 logger.info(f"Found status pattern for {clean_tracking}: {status}")
                 return status
+            if re.search(pattern, html_content, re.IGNORECASE):
+                logger.info(f"Found status pattern (fallback) for {clean_tracking}: {pattern}")
+                return pattern
         
         logger.warning(f"No valid tracking events found for {clean_tracking}")
         return "Status not found on page"
@@ -815,13 +845,19 @@ def process_rma(rma_summary: dict) -> Optional[dict]:
     else:
         processed_rma_data = rma_data
 
+    
     # Scrape courier status from the (potentially un-nested) data
     courier_status = get_shipment_status(processed_rma_data)
 
+    
+    # Correctly get status from rmaSummary or top level
+    status = safe_get(processed_rma_data, "rmaSummary.status") or processed_rma_data.get("status")
+    
     # Return a dictionary that will become a row in the DataFrame
     return {
         "rma_id": rma_id,
         "status": processed_rma_data.get("status"),
+        "status": status,
         "courier_status": courier_status,
         "json_data": processed_rma_data
     }
