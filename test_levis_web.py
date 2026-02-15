@@ -796,8 +796,12 @@ def process_rma(rma_summary: dict) -> Optional[dict]:
     if not rma_id:
         return None
 
+    if not MY_API_KEY:
+        logger.warning(f"Skipping RMA {rma_id} due to missing API key.")
+        return None
+
     # Fetch full RMA details
-    rma_data = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id) # pyright: ignore[reportArgumentType]
+    rma_data = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
     if not rma_data:
         logger.warning(f"Failed to fetch details for RMA {rma_id}. Skipping.")
         return None
@@ -836,12 +840,16 @@ def perform_full_sync() -> pd.DataFrame:
 
     # 1. Fetch RMA lists for all active statuses
     all_rmas_list = []
+    if not MY_API_KEY:
+        st.error("Application error: 'RETURNGO_API_KEY' is not configured in secrets.")
+        return pd.DataFrame()
+    
     for i, status_val in enumerate(ACTIVE_STATUSES): 
         # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
         progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text)
         logger.info(f"Fetching RMAs with status: {status_val}")
-        batch = fetch_returngo_rmas(
+        batch = fetch_returngo_rmas( # type: ignore
             api_key=MY_API_KEY,
             store_url=STORE_URL,
             status=status_val,
@@ -908,6 +916,10 @@ def perform_incremental_sync(existing_df: pd.DataFrame) -> pd.DataFrame:
         return existing_df
 
     append_ops_log(f"Syncing updates since {last_sync.strftime('%Y-%m-%d %H:%M:%S')}...")
+
+    if not MY_API_KEY:
+        append_ops_log("Cannot sync updates: API key is not configured.")
+        return existing_df
 
     # 1. Fetch summaries of updated RMAs across all active statuses
     updated_summaries = []
