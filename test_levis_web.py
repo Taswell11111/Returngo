@@ -1181,6 +1181,17 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     df["tracking_status"] = df.apply(format_tracking_status_for_display, axis=1)
 
+    # Split tracking_status into a timestamp and the status text
+    def split_status(status_string: str) -> pd.Series:
+        if " | " in status_string:
+            ts, status = status_string.split(" | ", 1)
+            return pd.Series([ts.strip(), status.strip()])
+        return pd.Series(["-", status_string])
+
+    df[['tracking_timestamp', 'tracking_status_text']] = df['tracking_status'].apply(split_status)
+    # Overwrite the original tracking_status to be just the text for downstream logic
+    df['tracking_status'] = df['tracking_status_text']
+
     df["DisplayTrack"] = df.apply(
         lambda r: bool(r.get("tracking_number")) and str(r.get("status", "")).lower() in ["approved", "received"],
         axis=1
@@ -2099,6 +2110,7 @@ def main():
         "Current Status",
         "Tracking Number",
         "Tracking Status",
+        "Tracking Timestamp",
         "Requested date",
         "Approved date",
         "Received date",
@@ -2122,6 +2134,7 @@ def main():
             "status": "Current Status",
             "tracking_number": "Tracking Number",
             "tracking_status": "Tracking Status",
+            "tracking_timestamp": "Tracking Timestamp",
             "requested_date": "Requested date",
             "approved_date": "Approved date",
             "received_date": "Received date",
@@ -2171,6 +2184,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator
             help="Click to track on The Courier Guy portal. ↻ indicates tracking was updated"),
         "Tracking Status": st.column_config.TextColumn("Tracking Status"),
+        "Tracking Timestamp": st.column_config.TextColumn("Tracking Timestamp"),
         "Requested date": st.column_config.TextColumn("Requested date"),
         "Approved date": st.column_config.TextColumn("Approved date"),
         "Received date": st.column_config.TextColumn("Received date"),
