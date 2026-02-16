@@ -640,141 +640,66 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
 def scrape_parcel_ninja_status(tracking_number: str) -> str:
     """
     Scrapes the Parcel Ninja/Optimise website to get the latest tracking status.
-    Returns the exact status line with the pipe format: "Day, DD Mon HH:MM | Status" or "N/A" if not found
     Returns the full event line like "Day, DD Mon HH:MM | Status" or a fallback status.
     """
     if not tracking_number:
         logger.debug("scrape_parcel_ninja_status: No tracking number provided")
         return "No tracking number"
-    
-    # Clean the tracking number - remove any update indicator
+
     clean_tracking = tracking_number.replace(" ↻", "").strip()
-    
     url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={clean_tracking}"
     
     try:
         logger.info(f"Scraping Parcel Ninja status from: {url}")
-        session = requests.Session() # Use a simple session to avoid retry logic for scraping
+        session = get_parcel_session() # Use the dedicated session for scraping
         response = session.get(
             url, 
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.5",
-                "Accept-Encoding": "gzip, deflate",
-                "DNT": "1",
-                "Connection": "keep-alive",
-                "Upgrade-Insecure-Requests": "1"
-            },
-            timeout=10 # Reduced timeout for faster failure
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"},
+            timeout=15
         )
-        session = requests.Session()
-        response = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
         
-        if response.status_code == 404:
-            logger.warning(f"Tracking not found for {clean_tracking} (404)")
-            return "Tracking not found (404)"
-        if response.status_code in (401, 403):
-            logger.warning(f"Tracking blocked for {clean_tracking} ({response.status_code})")
-            return f"Scraping blocked ({response.status_code})"
-        if response.status_code == 429:
-            logger.warning(f"Rate limited for {clean_tracking}")
-            return "Scraping rate limited"
-        if 500 <= response.status_code <= 599:
-            logger.warning(f"Service error for {clean_tracking} ({response.status_code})")
-            return f"Scraping service error ({response.status_code})"
         if response.status_code != 200:
+            logger.warning(f"Scraping status for {clean_tracking} failed with status code {response.status_code}")
             return f"Scraping error ({response.status_code})"
         
-        response.raise_for_status()
         html_content = response.text
         
-        # Debug: Save HTML for analysis
-        # logger.debug(f"HTML content length: {len(html_content)}") # This can be noisy
-
-        # Enhanced pattern to find the status, even with surrounding HTML
-        patterns = [
-            # It looks for the date/time, then a tab, then captures the status text before the next tag or newline.
-            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(?:<[^>]+>)*\s*([^<]+)', re.MULTILINE),
-            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+?)(?=\n|$)', re.MULTILINE)
-        ]
-        # This regex is designed to find the entire event line.
-        event_line_re = re.compile(
-            r"\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2}\s+.+"
+        # A single robust regex to capture the date/time part and the status text part.
+        event_re = re.compile(
+            r"((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+)"
         )
         
-        matches = []
-        for i, pattern in enumerate(patterns):
-            found = pattern.findall(html_content)
-            if found:
-                # logger.info(f"Pattern {i+1} found {len(found)} matches") # Can be noisy
-                # Filter out empty matches and clean them
-                for match in found:
-                    if len(match) == 2:
-                        date_part = match[0].strip()
-                        status_part = match[1].strip()
-                        # Clean HTML entities and extra whitespace
-                        status_part = html.unescape(status_part)
-                        status_part = re.sub(r'\s+', ' ', status_part)
-                        if date_part and status_part:
-                            matches.append((date_part, status_part))
-                if matches:
-                    break
-        matches = event_line_re.findall(html_content)
+        matches = event_re.findall(html_content)
         
         if matches:
-            # First match should be the most recent event
+            # The first match in the HTML is the most recent event.
             date_part, status_part = matches[0]
-            # The first match is the most recent. Clean it up.
-            latest_line = html.unescape(matches[0]).strip()
-            # Replace multiple spaces with a single space for cleaner output
-            latest_line = re.sub(r'\s+', ' ', latest_line)
             
-            # Try to reformat with a pipe for consistency
-            parts = latest_line.split(maxsplit=4)
-            if len(parts) >= 5:
-                date_time_part = " ".join(parts[:4])
-                status_part = parts[4]
-                formatted_event = f"{date_time_part} | {status_part}"
-                logger.info(f"Latest tracking event for {clean_tracking}: {formatted_event}")
-                return formatted_event
+            # Clean up the status text
+            clean_status = html.unescape(status_part).strip()
+            clean_status = re.sub(r'<[^>]+>', '', clean_status) # Remove any stray HTML tags
+            clean_status = re.sub(r'\s+', ' ', clean_status) # Normalize whitespace
             
-            logger.info(f"Latest tracking event (raw) for {clean_tracking}: {latest_line}")
-            return latest_line
+            formatted_event = f"{date_part.strip()} | {clean_status}"
+            logger.info(f"Latest tracking event for {clean_tracking}: {formatted_event}")
+            return formatted_event
 
-            # Clean up the status part by removing any lingering HTML tags and extra whitespace
-            clean_status = re.sub('<[^<]+?>', '', status_part).strip()
-
-            latest_event = f"{date_part} | {clean_status}"
-            logger.info(f"Latest tracking event for {clean_tracking}: {latest_event}")
-            return latest_event
-        
-        # Fallback: Try to find any status-like text
-        # Fallback if the line regex fails
+        # Fallback if the main regex fails
+        logger.warning(f"No structured tracking events found for {clean_tracking}. Using fallback.")
         status_patterns = [
-            r'Courier\s+Cancelled',
-            r'Delivered',
-            r'In\s+Transit',
-            r'Out\s+for\s+Delivery',
-            r'Submitted\s+to\s+Courier',
-            r'Collected',
+            'Courier Cancelled', 'Delivered', 'In Transit', 'Out for Delivery',
+            'Submitted to Courier', 'Collected', 'Tracking not found', 'Scraping blocked'
         ]
+        for pattern_text in status_patterns:
+            if re.search(pattern_text, html_content, re.IGNORECASE):
+                logger.info(f"Found status pattern (fallback) for {clean_tracking}: {pattern_text}")
+                return pattern_text
         
-        for pattern in status_patterns:
-            status_match = re.search(pattern, html_content, re.IGNORECASE)
-            if status_match:
-                status = status_match.group(0)
-                logger.info(f"Found status pattern for {clean_tracking}: {status}")
-                return status
-            if re.search(pattern, html_content, re.IGNORECASE):
-                logger.info(f"Found status pattern (fallback) for {clean_tracking}: {pattern}")
-                return pattern
-        
-        logger.warning(f"No valid tracking events found for {clean_tracking}")
+        logger.warning(f"No valid tracking events or fallback patterns found for {clean_tracking}")
         return "Status not found on page"
         
     except requests.exceptions.RequestException as e:
-        logger.warning(f"Request failed for Parcel Ninja tracking {clean_tracking}: {e}")
+        logger.error(f"Request failed for Parcel Ninja tracking {clean_tracking}: {e}", exc_info=True)
         return "Scraping request failed"
     except Exception as e:
         logger.error(f"Unexpected error scraping Parcel Ninja for {clean_tracking}: {e}", exc_info=True)
