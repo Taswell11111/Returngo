@@ -824,107 +824,88 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
 # ==========================================
 # NEW: PARCELNINJA INBOUND LOOKUP
 # ==========================================
-def find_inbound_by_waybill(waybill_number: str) -> Optional[Dict[str, str]]:
+@st.cache_data(ttl=3600) # Cache for 1 hour
+def get_inbound_waybill_map() -> Dict[str, Dict[str, str]]:
     """
-    Finds a ParcelNinja inbound shipment by its waybill number and returns its details.
-
-    Args:
-        waybill_number: The waybill number to search for (e.g., "OPT-806842416").
+    Fetches all recent ParcelNinja inbounds and creates a mapping from
+    waybill number to inbound details. This is an expensive operation and
+    the result should be cached.
 
     Returns:
-        A dictionary with 'clientId', 'statusDescription', and 'statusTimestamp', or None if not found.
+        A dictionary mapping a clean waybill number to a dict of details:
+        {'pn_clientId', 'pn_statusDescription', 'pn_statusTimestamp'}
     """
     try:
-        # It is assumed that these secrets are configured in Streamlit's secrets.toml
         username = st.secrets["PN_USERNAME"]
         password = st.secrets["PN_PASSWORD"]
     except KeyError:
-        st.error("Application error: Missing ParcelNinja credentials (PN_USERNAME, PN_PASSWORD) in secrets.")
-        logger.error("Missing ParcelNinja credentials.")
-        return None
+        logger.error("Missing ParcelNinja credentials for inbound mapping.")
+        return {}
 
-    session = get_requests_session() # Re-use existing session with retry logic
+    session = get_requests_session()
     base_url = "https://storeapi.parcelninja.com/api/v1"
-    
-    # Search over the last 90 days.
     end_date = datetime.now(timezone.utc)
-    start_date = end_date - timedelta(days=90)
+    start_date = end_date - timedelta(days=90) # Look back 90 days
     
     params = {
         "startDate": start_date.strftime("%Y%m%d"),
         "endDate": end_date.strftime("%Y%m%d"),
-        "pageSize": 100, # Maximize page size to reduce requests
+        "pageSize": 100,
         "page": 1,
     }
 
-    logger.info(f"Searching for waybill '{waybill_number}' in inbounds from {params['startDate']} to {params['endDate']}.")
-
+    logger.info("Starting to build ParcelNinja inbound waybill map...")
+    waybill_map = {}
     page = 1
+    
+    all_inbound_summaries = []
     while True:
         params["page"] = page
         try:
-            # Get a page of inbounds
-            inbounds_resp = session.get(
-                f"{base_url}/inbounds/",
-                params=params,
-                auth=HTTPBasicAuth(username, password),
-                headers={"Accept": "application/json"},
-                timeout=30,
-            )
+            inbounds_resp = session.get(f"{base_url}/inbounds/", params=params, auth=HTTPBasicAuth(username, password), headers={"Accept": "application/json"}, timeout=45)
             inbounds_resp.raise_for_status()
-            inbounds_data = inbounds_resp.json()
-            inbounds_list = inbounds_data.get("inbounds", [])
-
+            data = inbounds_resp.json()
+            inbounds_list = data.get("inbounds", [])
             if not inbounds_list:
-                logger.info(f"No more inbounds found on page {page}. Search is complete.")
                 break
-
-            # For each inbound, get its full event details to check the waybill
-            for inbound_summary in inbounds_list:
-                inbound_id = inbound_summary.get("id")
-                if not inbound_id:
-                    continue
-
-                try:
-                    events_resp = session.get(
-                        f"{base_url}/inbounds/{inbound_id}/events",
-                        auth=HTTPBasicAuth(username, password),
-                        headers={"Accept": "application/json"},
-                        timeout=30,
-                    )
-                    events_resp.raise_for_status()
-                    inbound_details = events_resp.json()
-                    
-                    # The waybill number is in the pickupInfo section
-                    waybill_from_api = safe_get(inbound_details, "pickupInfo.waybillNo", "")
-                    
-                    # Match by stripping the trailing '/X' part
-                    if waybill_from_api and waybill_from_api.split('/')[0] == waybill_number:
-                        logger.info(f"Found match for waybill '{waybill_number}' in inbound ID {inbound_id}.")
-                        status_info = inbound_details.get("status", {})
-                        
-                        return {
-                            "clientId": inbound_details.get("clientId"),
-                            "statusDescription": status_info.get("description"),
-                            "statusTimestamp": status_info.get("timeStamp"),
-                        }
-
-                except requests.exceptions.RequestException as e:
-                    logger.warning(f"Failed to fetch details for inbound {inbound_id}: {e}")
-                    # Continue to the next one
-                    continue
-
+            all_inbound_summaries.extend(inbounds_list)
             page += 1
-
         except requests.exceptions.RequestException as e:
-            st.error(f"Failed to fetch inbounds list on page {page}: {e}")
-            logger.error(f"Failed to fetch inbounds list on page {page}: {e}")
-            return None # Abort on list failure
-            
-    logger.warning(f"Waybill number '{waybill_number}' not found in any inbound within the last 90 days.")
-    return None
+            logger.error(f"Failed to fetch PN inbounds list on page {page}: {e}")
+            break # Stop if there's an error fetching the list
+    
+    logger.info(f"Fetched {len(all_inbound_summaries)} total inbound summaries. Now fetching details...")
 
-def process_rma(rma_summary: dict) -> Optional[dict]:
+    def fetch_details(inbound_summary):
+        inbound_id = inbound_summary.get("id")
+        if not inbound_id:
+            return None
+        try:
+            events_resp = session.get(f"{base_url}/inbounds/{inbound_id}/events", auth=HTTPBasicAuth(username, password), headers={"Accept": "application/json"}, timeout=30)
+            events_resp.raise_for_status()
+            return events_resp.json()
+        except requests.exceptions.RequestException:
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        future_to_inbound = {executor.submit(fetch_details, summary): summary for summary in all_inbound_summaries}
+        for future in concurrent.futures.as_completed(future_to_inbound):
+            inbound_details = future.result()
+            if inbound_details:
+                waybill_from_api = safe_get(inbound_details, "pickupInfo.waybillNo", "")
+                clean_waybill = waybill_from_api.split('/')[0]
+                if clean_waybill:
+                    status_info = inbound_details.get("status", {})
+                    waybill_map[clean_waybill] = {
+                        "pn_clientId": inbound_details.get("clientId"),
+                        "pn_statusDescription": status_info.get("description"),
+                        "pn_statusTimestamp": status_info.get("timeStamp"),
+                    }
+
+    logger.info(f"Built ParcelNinja inbound waybill map with {len(waybill_map)} entries.")
+    return waybill_map
+
+def process_rma(rma_summary: dict, pn_waybill_map: Dict[str, Dict[str, str]]) -> Optional[dict]:
     """
     Takes an RMA summary, fetches its full details, scrapes courier status,
     and returns a dictionary ready for the DataFrame.
@@ -950,7 +931,15 @@ def process_rma(rma_summary: dict) -> Optional[dict]:
     else:
         processed_rma_data = rma_data
 
-    
+    # Get tracking number to look up in the PN map
+    tracking_number = safe_get(processed_rma_data, "shipments.0.trackingNumber", "")
+    clean_tracking = tracking_number.replace(" ↻", "").strip()
+
+    # Get PN inbound data from the map
+    pn_inbound_data = {}
+    if clean_tracking and pn_waybill_map:
+        pn_inbound_data = pn_waybill_map.get(clean_tracking, {})
+
     # Scrape courier status from the (potentially un-nested) data
     courier_status = get_shipment_status(processed_rma_data)
 
@@ -959,13 +948,14 @@ def process_rma(rma_summary: dict) -> Optional[dict]:
     status = safe_get(processed_rma_data, "rmaSummary.status") or processed_rma_data.get("status")
     
     # Return a dictionary that will become a row in the DataFrame
-    return {
+    result_dict = {
         "rma_id": rma_id,
-        "status": processed_rma_data.get("status"),
         "status": status,
         "courier_status": courier_status,
         "json_data": processed_rma_data
     }
+    result_dict.update(pn_inbound_data) # Add the new PN fields
+    return result_dict
     
 def perform_full_sync() -> pd.DataFrame:
     """
@@ -977,6 +967,11 @@ def perform_full_sync() -> pd.DataFrame:
         return pd.DataFrame()
 
     progress_bar = st.progress(0, text="Starting data sync...")
+
+    # 0. Get the ParcelNinja waybill map
+    progress_bar.progress(0.05, text="Fetching ParcelNinja inbound data map...")
+    pn_waybill_map = get_inbound_waybill_map()
+    logger.info("PN Waybill map fetched.")
 
     logger.info("Performing a full sync of all active RMAs from ReturnGo API...")
     sync_start = time.time()
@@ -990,7 +985,7 @@ def perform_full_sync() -> pd.DataFrame:
     for i, status_val in enumerate(ACTIVE_STATUSES): 
         # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
-        progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text)
+        progress_bar.progress(0.1 + (i / (len(ACTIVE_STATUSES) * 2)), text=progress_text)
         logger.info(f"Fetching RMAs with status: {status_val}")
         batch = fetch_returngo_rmas( # type: ignore
             api_key=MY_API_KEY,
@@ -1006,7 +1001,7 @@ def perform_full_sync() -> pd.DataFrame:
     total_rmas = len(all_rmas_list)
     progress_bar.progress(0.5, text=f"Processing {total_rmas} RMA details...")
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        future_to_rma = {executor.submit(process_rma, rma): rma for rma in all_rmas_list}
+        future_to_rma = {executor.submit(process_rma, rma, pn_waybill_map): rma for rma in all_rmas_list}
         for i, future in enumerate(concurrent.futures.as_completed(future_to_rma)):
             result = future.result()
             if result:
@@ -1064,6 +1059,10 @@ def perform_incremental_sync(existing_df: pd.DataFrame) -> pd.DataFrame:
         append_ops_log("Cannot sync updates: API key is not configured.")
         return existing_df
 
+    # 0. Get the PN waybill map
+    pn_waybill_map = get_inbound_waybill_map()
+    logger.info("PN Waybill map fetched for incremental sync.")
+
     # 1. Fetch summaries of updated RMAs across all active statuses
     updated_summaries = []
     for status in ACTIVE_STATUSES:
@@ -1086,7 +1085,7 @@ def perform_incremental_sync(existing_df: pd.DataFrame) -> pd.DataFrame:
     
     processed_results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        future_to_rma = {executor.submit(process_rma, rma): rma for rma in updated_summaries}
+        future_to_rma = {executor.submit(process_rma, rma, pn_waybill_map): rma for rma in updated_summaries}
         for future in concurrent.futures.as_completed(future_to_rma):
             result = future.result()
             if result:
@@ -1177,6 +1176,13 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         return df
 
     df = df.copy()
+
+    # Ensure PN columns exist, fill with '-' if not.
+    for col in ["pn_clientId", "pn_statusDescription", "pn_statusTimestamp"]:
+        if col not in df.columns:
+            df[col] = "-"
+        else:
+            df[col] = df[col].fillna("-") # Fill any NaNs from non-matches
     
     # DEBUG: Show info about courier_status column
     if "courier_status" in df.columns:
@@ -2040,24 +2046,6 @@ def main():
             st.rerun()
         st.markdown("---")
 
-        st.subheader("ParcelNinja Inbound Lookup")
-        waybill_to_search = st.text_input("Enter Waybill Number (e.g., OPT-xxxx):", key="pn_waybill_lookup")
-        if st.button("Search Inbound", key="pn_search_button", use_container_width=True):
-            if waybill_to_search:
-                with st.spinner(f"Searching for waybill {waybill_to_search}..."):
-                    result = find_inbound_by_waybill(waybill_to_search)
-                    if result:
-                        st.success("Found matching inbound!")
-                        # Reformat for better display
-                        st.markdown(f"**Client ID:** `{result.get('clientId')}`")
-                        st.markdown(f"**Status:** `{result.get('statusDescription')}`")
-                        st.markdown(f"**Timestamp:** `{result.get('statusTimestamp')}`")
-                    else:
-                        st.warning("No matching inbound found in the last 90 days.")
-            else:
-                st.warning("Please enter a waybill number.")
-        st.markdown("---")
-
         
         # Performance metrics in one line
         perf_metrics = st.session_state.performance_metrics
@@ -2235,6 +2223,9 @@ def main():
         "Tracking Number",
         "Tracking Status",
         "Tracking Timestamp",
+        "PN ClientID",
+        "PN Status",
+        "PN Timestamp",
         "Requested date",
         "Approved date",
         "Received date",
@@ -2259,6 +2250,9 @@ def main():
             "tracking_number": "Tracking Number",
             "tracking_status": "Tracking Status",
             "tracking_timestamp": "Tracking Timestamp",
+            "pn_clientId": "PN ClientID",
+            "pn_statusDescription": "PN Status",
+            "pn_statusTimestamp": "PN Timestamp",
             "requested_date": "Requested date",
             "approved_date": "Approved date",
             "received_date": "Received date",
@@ -2309,6 +2303,9 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             help="Click to track on The Courier Guy portal. ↻ indicates tracking was updated"),
         "Tracking Status": st.column_config.TextColumn("Tracking Status"),
         "Tracking Timestamp": st.column_config.TextColumn("Tracking Timestamp"),
+        "PN ClientID": st.column_config.TextColumn("PN ClientID", help="ParcelNinja Inbound Client ID."),
+        "PN Status": st.column_config.TextColumn("PN Status", help="ParcelNinja Inbound Status."),
+        "PN Timestamp": st.column_config.TextColumn("PN Timestamp", help="ParcelNinja Inbound Status Timestamp."),
         "Requested date": st.column_config.TextColumn("Requested date"),
         "Approved date": st.column_config.TextColumn("Approved date"),
         "Received date": st.column_config.TextColumn("Received date"),
