@@ -19,6 +19,7 @@ from dataclasses import dataclass, asdict, field
 from enum import Enum
 import pickle
 from pathlib import Path
+from requests.auth import HTTPBasicAuth
 
 logger = logging.getLogger(__name__)
 if not logging.getLogger().hasHandlers():
@@ -818,6 +819,110 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
     # The enrichment function will handle how to display it.
     logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
     return scraped_status
+
+
+# ==========================================
+# NEW: PARCELNINJA INBOUND LOOKUP
+# ==========================================
+def find_inbound_by_waybill(waybill_number: str) -> Optional[Dict[str, str]]:
+    """
+    Finds a ParcelNinja inbound shipment by its waybill number and returns its details.
+
+    Args:
+        waybill_number: The waybill number to search for (e.g., "OPT-806842416").
+
+    Returns:
+        A dictionary with 'clientId', 'statusDescription', and 'statusTimestamp', or None if not found.
+    """
+    try:
+        # It is assumed that these secrets are configured in Streamlit's secrets.toml
+        username = st.secrets["PN_USERNAME"]
+        password = st.secrets["PN_PASSWORD"]
+    except KeyError:
+        st.error("Application error: Missing ParcelNinja credentials (PN_USERNAME, PN_PASSWORD) in secrets.")
+        logger.error("Missing ParcelNinja credentials.")
+        return None
+
+    session = get_requests_session() # Re-use existing session with retry logic
+    base_url = "https://storeapi.parcelninja.com/api/v1"
+    
+    # Search over the last 90 days.
+    end_date = datetime.now(timezone.utc)
+    start_date = end_date - timedelta(days=90)
+    
+    params = {
+        "startDate": start_date.strftime("%Y%m%d"),
+        "endDate": end_date.strftime("%Y%m%d"),
+        "pageSize": 100, # Maximize page size to reduce requests
+        "page": 1,
+    }
+
+    logger.info(f"Searching for waybill '{waybill_number}' in inbounds from {params['startDate']} to {params['endDate']}.")
+
+    page = 1
+    while True:
+        params["page"] = page
+        try:
+            # Get a page of inbounds
+            inbounds_resp = session.get(
+                f"{base_url}/inbounds/",
+                params=params,
+                auth=HTTPBasicAuth(username, password),
+                headers={"Accept": "application/json"},
+                timeout=30,
+            )
+            inbounds_resp.raise_for_status()
+            inbounds_data = inbounds_resp.json()
+            inbounds_list = inbounds_data.get("inbounds", [])
+
+            if not inbounds_list:
+                logger.info(f"No more inbounds found on page {page}. Search is complete.")
+                break
+
+            # For each inbound, get its full event details to check the waybill
+            for inbound_summary in inbounds_list:
+                inbound_id = inbound_summary.get("id")
+                if not inbound_id:
+                    continue
+
+                try:
+                    events_resp = session.get(
+                        f"{base_url}/inbounds/{inbound_id}/events",
+                        auth=HTTPBasicAuth(username, password),
+                        headers={"Accept": "application/json"},
+                        timeout=30,
+                    )
+                    events_resp.raise_for_status()
+                    inbound_details = events_resp.json()
+                    
+                    # The waybill number is in the pickupInfo section
+                    waybill_from_api = safe_get(inbound_details, "pickupInfo.waybillNo", "")
+                    
+                    # Match by stripping the trailing '/X' part
+                    if waybill_from_api and waybill_from_api.split('/')[0] == waybill_number:
+                        logger.info(f"Found match for waybill '{waybill_number}' in inbound ID {inbound_id}.")
+                        status_info = inbound_details.get("status", {})
+                        
+                        return {
+                            "clientId": inbound_details.get("clientId"),
+                            "statusDescription": status_info.get("description"),
+                            "statusTimestamp": status_info.get("timeStamp"),
+                        }
+
+                except requests.exceptions.RequestException as e:
+                    logger.warning(f"Failed to fetch details for inbound {inbound_id}: {e}")
+                    # Continue to the next one
+                    continue
+
+            page += 1
+
+        except requests.exceptions.RequestException as e:
+            st.error(f"Failed to fetch inbounds list on page {page}: {e}")
+            logger.error(f"Failed to fetch inbounds list on page {page}: {e}")
+            return None # Abort on list failure
+            
+    logger.warning(f"Waybill number '{waybill_number}' not found in any inbound within the last 90 days.")
+    return None
 
 def process_rma(rma_summary: dict) -> Optional[dict]:
     """
@@ -1934,6 +2039,25 @@ def main():
             st.session_state.disconnected = True
             st.rerun()
         st.markdown("---")
+
+        st.subheader("ParcelNinja Inbound Lookup")
+        waybill_to_search = st.text_input("Enter Waybill Number (e.g., OPT-xxxx):", key="pn_waybill_lookup")
+        if st.button("Search Inbound", key="pn_search_button", use_container_width=True):
+            if waybill_to_search:
+                with st.spinner(f"Searching for waybill {waybill_to_search}..."):
+                    result = find_inbound_by_waybill(waybill_to_search)
+                    if result:
+                        st.success("Found matching inbound!")
+                        # Reformat for better display
+                        st.markdown(f"**Client ID:** `{result.get('clientId')}`")
+                        st.markdown(f"**Status:** `{result.get('statusDescription')}`")
+                        st.markdown(f"**Timestamp:** `{result.get('statusTimestamp')}`")
+                    else:
+                        st.warning("No matching inbound found in the last 90 days.")
+            else:
+                st.warning("Please enter a waybill number.")
+        st.markdown("---")
+
         
         # Performance metrics in one line
         perf_metrics = st.session_state.performance_metrics
