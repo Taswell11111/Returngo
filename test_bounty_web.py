@@ -537,7 +537,7 @@ def _parse_pn_ts(ts: Optional[str]) -> Optional[datetime]:
 
 def _fmt_pn_ts(ts: Optional[str]) -> str:
     dt = _parse_pn_ts(ts)
-    return dt.strftime("%d %b %Y %H:%M") if dt else "—"
+    return dt.strftime("%d %b %Y %H:%M") if dt else "-"
 
 
 def fetch_pn_inbounds_enriched(store_key: str, days: int = 14) -> List[dict]:
@@ -649,31 +649,21 @@ def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_d
         if current is None or (create_dt and (current_dt is None or create_dt > current_dt)):
             latest_inbound_by_client[client_id] = ib
 
-    session = get_pn_session()
-
-    def enrich_status(item: Tuple[str, dict]) -> Optional[Tuple[str, Dict[str, str]]]:
-        client_id, summary = item
+    client_status_map: Dict[str, Dict[str, str]] = {}
+    for client_id, summary in latest_inbound_by_client.items():
         inbound_id = summary.get("id")
         if not inbound_id:
-            return None
-        detail = _fetch_pn_inbound_events(store_key, inbound_id, session)
+            continue
+        detail = _fetch_pn_inbound_events(store_key, inbound_id)
         events = (detail or {}).get("events", [])
         latest_ev = events[0] if events else {}
-        status_desc = latest_ev.get("description") or "—"
-        status_date = _fmt_pn_ts(latest_ev.get("timeStamp"))
-        return client_id, {
-            "inbound_status": status_desc,
-            "inbound_update_date": status_date,
+        client_status_map[client_id] = {
+            "inbound_status": latest_ev.get("description") or "-",
+            "inbound_update_date": _fmt_pn_ts(latest_ev.get("timeStamp")) if latest_ev else "-",
         }
 
-    client_status_map: Dict[str, Dict[str, str]] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        for result in ex.map(enrich_status, latest_inbound_by_client.items()):
-            if result:
-                cid, payload = result
-                client_status_map[cid] = payload
-
     return client_status_map
+
 
 # ─────────────────────────────────────────────
 # ⑧ PARCELNINJA TRACKING SCRAPER (mirrors Levi's)
@@ -948,6 +938,17 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
 
     df["failures"] = df.apply(detect_failures, axis=1)
     return df
+
+
+def get_enriched_store_df(store_key: str) -> pd.DataFrame:
+    raw_key = f"rma_df_{store_key}"
+    enr_key = f"rma_df_enriched_{store_key}"
+    raw_df = st.session_state.get(raw_key)
+    if raw_df is None:
+        return pd.DataFrame()
+    if st.session_state.get(enr_key) is None:
+        st.session_state[enr_key] = enrich_rma_dataframe(raw_df, store_key) if not raw_df.empty else raw_df
+    return st.session_state[enr_key]
 
 
 def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
@@ -1390,6 +1391,11 @@ def create_tracking_url(tn: str) -> str:
     return f"https://portal.thecourierguy.co.za/track?ref={clean}"
 
 
+def dataframe_to_csv_bytes(df: pd.DataFrame) -> bytes:
+    """Excel-friendly UTF-8 CSV bytes with BOM for safer delimiter parsing."""
+    return df.to_csv(index=False, lineterminator="\n").encode("utf-8-sig")
+
+
 def render_data_table(display_df: pd.DataFrame, display_cols: list, store_key: str):
     total_rows = len(display_df)
     st.markdown(f'<div class="rows-count">Rows: <span class="value">{total_rows}</span></div>',
@@ -1397,7 +1403,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: list, store_key: s
 
     col1, col2, col3 = st.columns([1, 1, 6])
     with col1:
-        st.download_button("⬇️ CSV", display_df[display_cols].to_csv(index=False),
+        st.download_button("⬇️ CSV", dataframe_to_csv_bytes(display_df[display_cols]),
                            f"{store_key}_rmas_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", "text/csv",
                            key=f"dl_{store_key}")
     with col2:
@@ -1676,8 +1682,8 @@ def render_inbound_tab(store_key: str):
             "Last Event": r["last_event_str"],
         } for r in filtered])
         st.dataframe(df_exp, use_container_width=True, hide_index=True)
-        st.download_button("⬇️ Export CSV", df_exp.to_csv(index=False),
-                           f"{store_key}_inbounds_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+        st.download_button("⬇️ Export CSV", dataframe_to_csv_bytes(df_exp),
+                           f"{store_key}_inbounds_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", "text/csv",
                            key=f"ib_csv_{store_key}")
 
 
@@ -1689,6 +1695,7 @@ def render_consolidated_tab():
         with st.spinner("Refreshing all stores for consolidated view…"):
             for sk in STORE_CONFIG:
                 st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
+                st.session_state[f"rma_df_enriched_{sk}"] = None
         st.session_state["last_sync_time"] = datetime.now(timezone.utc)
         append_ops_log("Consolidated refresh completed for all stores")
         st.rerun()
@@ -1698,7 +1705,7 @@ def render_consolidated_tab():
         raw = st.session_state.get(f"rma_df_{sk}")
         if raw is None:
             continue
-        enr = enrich_rma_dataframe(raw, sk) if not raw.empty else raw
+        enr = get_enriched_store_df(sk)
         if enr is None or enr.empty:
             continue
         enr = enr.copy()
@@ -1753,7 +1760,7 @@ def render_consolidated_tab():
     st.dataframe(disp[display_cols], use_container_width=True, hide_index=True, height=680)
     st.download_button(
         "⬇️ Download consolidated CSV",
-        disp[display_cols].to_csv(index=False),
+        dataframe_to_csv_bytes(disp[display_cols]),
         f"bounty_consolidated_rmas_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
         "text/csv",
         key="dl_consolidated",
@@ -1785,6 +1792,8 @@ def init_state():
     for sk in STORE_CONFIG:
         if f"rma_df_{sk}" not in st.session_state:
             st.session_state[f"rma_df_{sk}"] = None
+        if f"rma_df_enriched_{sk}" not in st.session_state:
+            st.session_state[f"rma_df_enriched_{sk}"] = None
 
 # ─────────────────────────────────────────────
 # ⑳ MAIN
@@ -1852,6 +1861,7 @@ def main():
         if st.button("🔄 Full Refresh", use_container_width=True, help="Clear cache and re-fetch all data."):
             st.cache_data.clear()
             st.session_state[f"rma_df_{store_key}"] = None
+            st.session_state[f"rma_df_enriched_{store_key}"] = None
             append_ops_log(f"Cache cleared for {cfg['display_name']}.")
             st.rerun()
 
@@ -1861,6 +1871,7 @@ def main():
                 enriched = enrich_rma_dataframe(df_current, store_key)
                 updated  = force_courier_refresh(enriched)
                 st.session_state[f"rma_df_{store_key}"] = updated
+                st.session_state[f"rma_df_enriched_{store_key}"] = updated
                 append_ops_log(f"Courier status refreshed for {cfg['display_name']}.")
                 st.rerun()
             else:
@@ -1920,11 +1931,12 @@ def main():
     df_key = f"rma_df_{store_key}"
     if st.session_state[df_key] is None:
         st.session_state[df_key] = fetch_and_cache_store_data(store_key)
+        st.session_state[f"rma_df_enriched_{store_key}"] = None
         st.session_state["last_sync_time"] = datetime.now(timezone.utc)
         append_ops_log(f"Data loaded for {cfg['display_name']}: {len(st.session_state[df_key])} records")
 
     df_raw = st.session_state[df_key]
-    df_enriched = enrich_rma_dataframe(df_raw, store_key) if not df_raw.empty else df_raw
+    df_enriched = get_enriched_store_df(store_key)
     counts = compute_counts(df_enriched)
 
     # ── MAIN TABS ─────────────────────────────────
