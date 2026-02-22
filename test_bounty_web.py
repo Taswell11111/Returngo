@@ -1772,6 +1772,7 @@ def render_consolidated_tab():
 def init_state():
     defaults = {
         "active_store":     "diesel",
+        "active_workspace": "store",
         "active_filters":   set(),
         "ops_log":          [],
         "last_sync_time":   None,
@@ -1825,15 +1826,29 @@ def main():
     # ── SIDEBAR ──────────────────────────────────
     with st.sidebar:
         st.markdown("### 🏢 Bounty Brands")
+
+        workspace_mode = st.radio(
+            "Workspace",
+            options=["Store View", "Consolidated View"],
+            index=0 if st.session_state.get("active_workspace", "store") == "store" else 1,
+            help="Consolidated View gives a high-level overview across all five brands.",
+        )
+        selected_workspace = "store" if workspace_mode == "Store View" else "consolidated"
+        if selected_workspace != st.session_state.get("active_workspace"):
+            st.session_state["active_workspace"] = selected_workspace
+            st.session_state["active_filters"] = set()
+            st.rerun()
+
         st.markdown("---")
 
         for sk, scfg in STORE_CONFIG.items():
-            is_active = sk == store_key
+            is_active = sk == store_key and st.session_state.get("active_workspace", "store") == "store"
             btn_label = f'{scfg["icon"]} {scfg["display_name"]}'
             btn_type  = "primary" if is_active else "secondary"
             if st.button(btn_label, key=f"nav_{sk}", use_container_width=True, type=btn_type):
-                if sk != st.session_state["active_store"]:
+                if sk != st.session_state["active_store"] or st.session_state.get("active_workspace") != "store":
                     st.session_state["active_store"] = sk
+                    st.session_state["active_workspace"] = "store"
                     st.session_state["active_filters"] = set()
                     st.rerun()
 
@@ -1910,11 +1925,14 @@ def main():
             st.session_state.disconnected = True
             st.rerun()
 
+    active_workspace = st.session_state.get("active_workspace", "store")
+
     # ── MASTHEAD ─────────────────────────────────
     now_str = datetime.now().strftime("%d %b %Y  %H:%M")
+    masthead_title = "🏢 Consolidated View — All Five Brands" if active_workspace == "consolidated" else f'{cfg["icon"]} {cfg["display_name"]}'
     st.markdown(
         f'<div class="masthead">'
-        f'<div><div class="masthead-brand">{cfg["icon"]} {cfg["display_name"]}</div>'
+        f'<div><div class="masthead-brand">{masthead_title}</div>'
         f'<div class="masthead-sub">Bounty Brands · ReturnGO Ops Dashboard · {now_str} SAST</div></div>'
         f'<div class="masthead-divider"></div>'
         f'<div class="masthead-hub">🏢 Bounty Brands — {len(STORE_CONFIG)} Stores</div>'
@@ -1922,10 +1940,16 @@ def main():
         unsafe_allow_html=True,
     )
 
-    st.markdown(
-        f'<div class="connection-status">🟢 Connected · {cfg["shopify_url"]} · Parcelninja Store: {cfg["pn_store_id"][:8]}…</div>',
-        unsafe_allow_html=True,
+    connection_text = (
+        "🟢 Connected · Consolidated scope across all stores"
+        if active_workspace == "consolidated"
+        else f'🟢 Connected · {cfg["shopify_url"]} · Parcelninja Store: {cfg["pn_store_id"][:8]}…'
     )
+    st.markdown(f'<div class="connection-status">{connection_text}</div>', unsafe_allow_html=True)
+
+    if active_workspace == "consolidated":
+        render_consolidated_tab()
+        return
 
     # ── LOAD DATA ────────────────────────────────
     df_key = f"rma_df_{store_key}"
