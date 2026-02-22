@@ -1,1 +1,1580 @@
-{'inbounds': [{'id': 10703522, 'clientId': '0411826161', 'createDate': '20260212082929', 'type': {'id': 1, 'description': 'Supplier'}, 'status': {'code': 200, 'timeStamp': '20260212082929', 'description': 'Awaiting arrival'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 66}, {'id': 10703521, 'clientId': '0411826162', 'createDate': '20260212082732', 'type': {'id': 1, 'description': 'Supplier'}, 'status': {'code': 200, 'timeStamp': '20260212082732', 'description': 'Awaiting arrival'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 40}, {'id': 10702553, 'clientId': 'RO-10000057362', 'createDate': '20260210070930', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260210070931', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260212000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260211', 'contactNo': '0609071973', 'recipient': 'Merilyn', 'email': '', 'addressLine1': '99 Sunshine Cres, Nietgedacht 535-JQ', 'suburb': 'Anywhere', 'postalCode': '1739', 'country': 'South Africa', 'pickupQuoteId': 54716, 'parcelCount': 0, 'totalMassG': 0}}, {'id': 10702608, 'clientId': 'RO-10000057430', 'createDate': '20260210083049', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 201, 'timeStamp': '20260213094622', 'description': 'Arrived at warehouse'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260217000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260211', 'contactNo': '0824188800', 'recipient': 'Barbra-ann', 'email': '', 'addressLine1': '1 Kloof Road, Sea Point Medical Centre', 'suburb': 'Anywhere', 'postalCode': '8005', 'country': 'South Africa', 'pickupQuoteId': 54738, 'waybillNo': 'OPT-627722579/1', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057430-r'}}, {'id': 10702609, 'clientId': 'RO-10000057432', 'createDate': '20260210083147', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260210083149', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260212000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260211', 'contactNo': '0832346909', 'recipient': 'James', 'email': '', 'addressLine1': 'S A Horticulture', 'suburb': 'Anywhere', 'postalCode': '2191', 'country': 'South Africa', 'pickupQuoteId': 54739, 'parcelCount': 0, 'totalMassG': 0}}, {'id': 10702610, 'clientId': 'RO-10000057433', 'createDate': '20260210083222', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260210083223', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260212000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260211', 'contactNo': '0820621438', 'recipient': 'Tlou', 'email': '', 'addressLine1': '30 Hamilton street,', 'suburb': 'Anywhere', 'postalCode': '0002', 'country': 'South Africa', 'pickupQuoteId': 54740, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057433-r'}}, {'id': 10702633, 'clientId': 'RO-10000057543', 'createDate': '20260210105306', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 201, 'timeStamp': '20260212100245', 'description': 'Arrived at warehouse'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260211', 'contactNo': '0788811848', 'recipient': 'Zama', 'email': '', 'addressLine1': '4393 new extention', 'suburb': 'Anywhere', 'postalCode': '3000', 'country': 'South Africa', 'pickupQuoteId': 54743, 'waybillNo': 'OPT-181677354/1', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057543-r'}}, {'id': 10702709, 'clientId': 'RO-10000057591', 'createDate': '20260210130610', 'type': {'id': 1, 'description': 'Supplier'}, 'status': {'code': 203, 'timeStamp': '20260212075627', 'description': 'Processing complete'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260211000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1}, {'id': 10702963, 'clientId': 'RO-10000057689', 'createDate': '20260211072449', 'type': {'id': 1, 'description': 'Supplier'}, 'status': {'code': 200, 'timeStamp': '20260211072449', 'description': 'Awaiting arrival'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260212000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1}, {'id': 10702966, 'clientId': 'RO-10000057702', 'createDate': '20260211075031', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211075032', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260213000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0609071973', 'recipient': 'Merilyn', 'email': '', 'addressLine1': '99 Sunshine Cres, Nietgedacht 535-JQ', 'suburb': 'Anywhere', 'postalCode': '1739', 'country': 'South Africa', 'pickupQuoteId': 54761, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057702-r'}}, {'id': 10703107, 'clientId': 'RO-10000057732', 'createDate': '20260211091722', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211091724', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0836443363', 'recipient': 'Shanice', 'email': '', 'addressLine1': '24 Centenary Boulevard', 'suburb': 'Anywhere', 'postalCode': '4319', 'country': 'South Africa', 'pickupQuoteId': 54766, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057732-r'}}, {'id': 10703117, 'clientId': 'RO-10000057760', 'createDate': '20260211094348', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211094349', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 3, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0615209348', 'recipient': 'Gabrielle', 'email': '', 'addressLine1': '2 Manrose st', 'suburb': 'Anywhere', 'postalCode': '7925', 'country': 'South Africa', 'pickupQuoteId': 54776, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057760-r'}}, {'id': 10703118, 'clientId': 'RO-10000057763', 'createDate': '20260211094446', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211094447', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0736578311', 'recipient': 'Nataly', 'email': '', 'addressLine1': 'Nedbank Mossel Bay Mall, Shop 60, Melkhout Street, Heiderand', 'suburb': 'Anywhere', 'postalCode': '6500', 'country': 'South Africa', 'pickupQuoteId': 54777, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057763-r'}}, {'id': 10703120, 'clientId': 'RO-10000057767', 'createDate': '20260211094538', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211094539', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 2, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0797336209', 'recipient': 'mukhethwa', 'email': '', 'addressLine1': '34 Biccard and Bodenstein street', 'suburb': 'Anywhere', 'postalCode': '0700', 'country': 'South Africa', 'pickupQuoteId': 54778, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057767-r'}}, {'id': 10703121, 'clientId': 'RO-10000057768', 'createDate': '20260211094744', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211094745', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0827448361', 'recipient': 'Mariaan', 'email': '', 'addressLine1': '170 Generaal Hertzog Boulevard', 'suburb': 'Anywhere', 'postalCode': '7654', 'country': 'South Africa', 'pickupQuoteId': 54779, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057768-r'}}, {'id': 10703122, 'clientId': 'RO-10000057770', 'createDate': '20260211094933', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211094934', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260213000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0824375242', 'recipient': 'Cynthia', 'email': '', 'addressLine1': '72 Jamie Uys', 'suburb': 'Anywhere', 'postalCode': '1686', 'country': 'South Africa', 'pickupQuoteId': 54780, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057770-r'}}, {'id': 10703123, 'clientId': 'RO-10000057773', 'createDate': '20260211095105', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211095106', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0743045862', 'recipient': 'Megen', 'email': '', 'addressLine1': '2 Fir Street, Black River Park, Observatory', 'suburb': 'Anywhere', 'postalCode': '7925', 'country': 'South Africa', 'pickupQuoteId': 54781, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057773-r'}}, {'id': 10703124, 'clientId': 'RO-10000057780', 'createDate': '20260211100112', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211100114', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0672485782', 'recipient': 'Noxolo', 'email': '', 'addressLine1': '21 arras Popcru', 'suburb': 'Anywhere', 'postalCode': '1035', 'country': 'South Africa', 'pickupQuoteId': 54782, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057780-r'}}, {'id': 10703125, 'clientId': 'RO-10000057782', 'createDate': '20260211100225', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 201, 'timeStamp': '20260213094719', 'description': 'Arrived at warehouse'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260213000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 2, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0760501783', 'recipient': 'Connie', 'email': '', 'addressLine1': 'Arcelor Mittal, main gate', 'suburb': 'Anywhere', 'postalCode': '1911', 'country': 'South Africa', 'pickupQuoteId': 54783, 'waybillNo': 'OPT-227171045/1', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057782-r'}}, {'id': 10703130, 'clientId': 'RO-10000057787', 'createDate': '20260211100638', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211100639', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260213000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0637592930', 'recipient': 'Dumo', 'email': '', 'addressLine1': '10 West Avenue Village Square Vaal Reef Prkney', 'suburb': 'Anywhere', 'postalCode': '2621', 'country': 'South Africa', 'pickupQuoteId': 54784, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057787-r'}}, {'id': 10703132, 'clientId': 'RO-10000057789', 'createDate': '20260211100730', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 201, 'timeStamp': '20260213094543', 'description': 'Arrived at warehouse'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0721598320', 'recipient': 'Sharlotte', 'email': '', 'addressLine1': '50 mooilan street', 'suburb': 'Anywhere', 'postalCode': '2271', 'country': 'South Africa', 'pickupQuoteId': 54786, 'waybillNo': 'OPT-835267424/1', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057789-r'}}, {'id': 10703133, 'clientId': 'RO-10000057791', 'createDate': '20260211100846', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211100847', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0610648541', 'recipient': 'Thembani', 'email': '', 'addressLine1': 'University Road', 'suburb': 'Anywhere', 'postalCode': '0727', 'country': 'South Africa', 'pickupQuoteId': 54787, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057791-r'}}, {'id': 10703134, 'clientId': 'RO-10000057793', 'createDate': '20260211100935', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211100937', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0783831080', 'recipient': 'Jonathan', 'email': '', 'addressLine1': '27 breda Street', 'suburb': 'Anywhere', 'postalCode': '8001', 'country': 'South Africa', 'pickupQuoteId': 54788, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057793-r'}}, {'id': 10703135, 'clientId': 'RO-10000057796', 'createDate': '20260211101159', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211101200', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260213000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 2, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0828564646', 'recipient': 'Jakes', 'email': '', 'addressLine1': '94A Palliser Road', 'suburb': 'Anywhere', 'postalCode': '1609', 'country': 'South Africa', 'pickupQuoteId': 54789, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057796-r'}}, {'id': 10703136, 'clientId': 'RO-10000057798', 'createDate': '20260211101324', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211101325', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0662363105', 'recipient': 'Rayhaan', 'email': '', 'addressLine1': '11 Riethaan Street', 'suburb': 'Anywhere', 'postalCode': '9301', 'country': 'South Africa', 'pickupQuoteId': 54790, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057798-r'}}, {'id': 10703137, 'clientId': 'RO-10000057799', 'createDate': '20260211101438', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211101439', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0711487785', 'recipient': 'Sphelele', 'email': '', 'addressLine1': '50 Duif street', 'suburb': 'Anywhere', 'postalCode': '2270', 'country': 'South Africa', 'pickupQuoteId': 54791, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057799-r'}}, {'id': 10703138, 'clientId': 'RO-10000057802', 'createDate': '20260211102226', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 201, 'timeStamp': '20260213094758', 'description': 'Arrived at warehouse'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260213000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0738052057', 'recipient': 'Emily', 'email': '', 'addressLine1': '1 Kramer road', 'suburb': 'Anywhere', 'postalCode': '2008', 'country': 'South Africa', 'pickupQuoteId': 54792, 'waybillNo': 'OPT-065618064/1', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057802-r'}}, {'id': 10703139, 'clientId': 'RO-10000057803', 'createDate': '20260211102328', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211102330', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0691780210', 'recipient': 'Chulumanco', 'email': '', 'addressLine1': '1632 Ntaka Street', 'suburb': 'Anywhere', 'postalCode': '6530', 'country': 'South Africa', 'pickupQuoteId': 54793, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057803-r'}}, {'id': 10703140, 'clientId': 'RO-10000057804', 'createDate': '20260211102343', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211102344', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0637768662', 'recipient': 'Karla', 'email': '', 'addressLine1': '72 Orange Street', 'suburb': 'Anywhere', 'postalCode': '8001', 'country': 'South Africa', 'pickupQuoteId': 54794, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057804-r'}}, {'id': 10703142, 'clientId': 'RO-10000057806', 'createDate': '20260211102438', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211102440', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0603912053', 'recipient': 'Babotseng', 'email': '', 'addressLine1': '421 Nonyana street', 'suburb': 'Anywhere', 'postalCode': '1431', 'country': 'South Africa', 'pickupQuoteId': 54795, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057806-r'}}, {'id': 10703143, 'clientId': 'RO-10000057807', 'createDate': '20260211102539', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211102541', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0637768662', 'recipient': 'Karla', 'email': '', 'addressLine1': '72 Orange Street', 'suburb': 'Anywhere', 'postalCode': '8001', 'country': 'South Africa', 'pickupQuoteId': 54796, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057807-r'}}, {'id': 10703144, 'clientId': 'RO-10000057808', 'createDate': '20260211102614', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211102615', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 2, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0744538110', 'recipient': 'Fahmeeda', 'email': '', 'addressLine1': 'Nedbank Vangate Mall, Jakes Gerwel Drive, Bridgetown', 'suburb': 'Anywhere', 'postalCode': '7764', 'country': 'South Africa', 'pickupQuoteId': 54797, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057808-r'}}, {'id': 10703147, 'clientId': 'RO-10000057810', 'createDate': '20260211103049', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211103051', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 2, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0828822821', 'recipient': 'Devon', 'email': '', 'addressLine1': '8 Commercial Close', 'suburb': 'Anywhere', 'postalCode': '6529', 'country': 'South Africa', 'pickupQuoteId': 54798, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057810-r'}}, {'id': 10703148, 'clientId': 'RO-10000057811', 'createDate': '20260211103225', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260211103226', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260218000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260212', 'contactNo': '0797335509', 'recipient': 'Jo-Anne', 'email': '', 'addressLine1': '5 Mobile Road', 'suburb': 'Anywhere', 'postalCode': '7490', 'country': 'South Africa', 'pickupQuoteId': 54799, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000057811-r'}}, {'id': 10703526, 'clientId': 'RO-10000058045', 'createDate': '20260212083307', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083308', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260216000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0662425040', 'recipient': 'Kamogelo', 'email': '', 'addressLine1': '49 Yesandla street', 'suburb': 'Anywhere', 'postalCode': '0008', 'country': 'South Africa', 'pickupQuoteId': 54815, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058045-r'}}, {'id': 10703527, 'clientId': 'RO-10000058046', 'createDate': '20260212083423', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083424', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 5, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0665493381', 'recipient': 'Mnica', 'email': '', 'addressLine1': '6D Holmfirth road sea point', 'suburb': 'Anywhere', 'postalCode': '8005', 'country': 'South Africa', 'pickupQuoteId': 54816, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058046-r'}}, {'id': 10703528, 'clientId': 'RO-10000058048', 'createDate': '20260212083502', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083504', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260216000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0792403748', 'recipient': 'Morney', 'email': '', 'addressLine1': 'Century Boulevard', 'suburb': 'Anywhere', 'postalCode': '1684', 'country': 'South Africa', 'pickupQuoteId': 54817, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058048-r'}}, {'id': 10703529, 'clientId': 'RO-10000058049', 'createDate': '20260212083531', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083532', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260216000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0718879704', 'recipient': 'Letlhogonolo', 'email': '', 'addressLine1': '3564 unit 9 Ga-rankuwa', 'suburb': 'Anywhere', 'postalCode': '0208', 'country': 'South Africa', 'pickupQuoteId': 54818, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058049-r'}}, {'id': 10703530, 'clientId': 'RO-10000058050', 'createDate': '20260212083619', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083620', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260220000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 2, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0723977991', 'recipient': 'Quincy', 'email': '', 'addressLine1': '710 Ha-Dumasi', 'suburb': 'Anywhere', 'postalCode': '0950', 'country': 'South Africa', 'pickupQuoteId': 54819, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058050-r'}}, {'id': 10703531, 'clientId': 'RO-10000058051', 'createDate': '20260212083645', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083646', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260219000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0828218600', 'recipient': 'Sally', 'email': '', 'addressLine1': '22 Fuschia Way', 'suburb': 'Anywhere', 'postalCode': '4399', 'country': 'South Africa', 'pickupQuoteId': 54820, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058051-r'}}, {'id': 10703532, 'clientId': 'RO-10000058052', 'createDate': '20260212083713', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083715', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260220000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0732103841', 'recipient': 'Songezo', 'email': '', 'addressLine1': '82 Du Plessis Street', 'suburb': 'Anywhere', 'postalCode': '5900', 'country': 'South Africa', 'pickupQuoteId': 54821, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058052-r'}}, {'id': 10703533, 'clientId': 'RO-10000058054', 'createDate': '20260212083751', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083752', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260216000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0767399331', 'recipient': 'Adelaide', 'email': '', 'addressLine1': '86 watermayer street', 'suburb': 'Anywhere', 'postalCode': '0184', 'country': 'South Africa', 'pickupQuoteId': 54822, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058054-r'}}, {'id': 10703534, 'clientId': 'RO-10000058055', 'createDate': '20260212083819', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212083821', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260220000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0732011053', 'recipient': 'Ntuthuko', 'email': '', 'addressLine1': '1237 Oad Magagula Street', 'suburb': 'Anywhere', 'postalCode': '1431', 'country': 'South Africa', 'pickupQuoteId': 54823, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058055-r'}}, {'id': 10703535, 'clientId': 'RO-10000058057', 'createDate': '20260212084127', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212084129', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260216000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 1, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0810082682', 'recipient': 'Ameeth', 'email': '', 'addressLine1': '25 Willow Avenue', 'suburb': 'Anywhere', 'postalCode': '2191', 'country': 'South Africa', 'pickupQuoteId': 54824, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058057-r'}}, {'id': 10703536, 'clientId': 'RO-10000058058', 'createDate': '20260212084413', 'type': {'id': 3, 'description': 'Return'}, 'status': {'code': 210, 'timeStamp': '20260212084414', 'description': 'Scheduled for pickup with courier'}, 'deliveryInfo': {'customer': 'xyz', 'estimatedArrivalDate': '20260216000000', 'traderPaid': False, 'courierPaid': False, 'totalBoxes': 0, 'takealot': False, 'bookingDate': '0001-01-01T00:00:00Z'}, 'numItems': 3, 'pickupInfo': {'pickupId': '00000000-0000-0000-0000-000000000000', 'pickupDate': '20260213', 'contactNo': '0789551111', 'recipient': 'Cynthia', 'email': '', 'addressLine1': 'Old Mine Road', 'suburb': 'Anywhere', 'postalCode': '0299', 'country': 'South Africa', 'pickupQuoteId': 54825, 'waybillNo': 'AWAITING TRACKING', 'parcelCount': 0, 'totalMassG': 0, 'courierReference': 'inboundro10000058058-r'}}]}
+{
+  "inbounds": [
+    {
+      "id": 10705131,
+      "clientId": "0411838007",
+      "createDate": "20260219132332",
+      "type": {
+        "id": 1,
+        "description": "Supplier"
+      },
+      "status": {
+        "code": 200,
+        "timeStamp": "20260219132333",
+        "description": "Awaiting arrival"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 3533
+    },
+    {
+      "id": 10705132,
+      "clientId": "0411838070",
+      "createDate": "20260219132337",
+      "type": {
+        "id": 1,
+        "description": "Supplier"
+      },
+      "status": {
+        "code": 200,
+        "timeStamp": "20260219132337",
+        "description": "Awaiting arrival"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 152
+    },
+    {
+      "id": 10705066,
+      "clientId": "RO-10000059651",
+      "createDate": "20260219073829",
+      "type": {
+        "id": 1,
+        "description": "Supplier"
+      },
+      "status": {
+        "code": 204,
+        "timeStamp": "20260219142545",
+        "description": "Processing complete with variance"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260220000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 41
+    },
+    {
+      "id": 10705077,
+      "clientId": "RO-10000059663",
+      "createDate": "20260219081202",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219081202",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0829241582",
+        "recipient": "David",
+        "email": "",
+        "addressLine1": "68 Queen Street,",
+        "suburb": "Anywhere",
+        "postalCode": "0157",
+        "country": "South Africa",
+        "pickupQuoteId": 55017,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059663-r"
+      }
+    },
+    {
+      "id": 10705092,
+      "clientId": "RO-10000059692",
+      "createDate": "20260219090752",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219090752",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0727087417",
+        "recipient": "Sophy",
+        "email": "",
+        "addressLine1": "House no 10084 , Ngwanamago- ga mothiba  . Ga maja",
+        "suburb": "Anywhere",
+        "postalCode": "0719",
+        "country": "South Africa",
+        "pickupQuoteId": 55028,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059692-r"
+      }
+    },
+    {
+      "id": 10705093,
+      "clientId": "RO-10000059695",
+      "createDate": "20260219090830",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219090831",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0632893087",
+        "recipient": "Vuyile",
+        "email": "",
+        "addressLine1": "St Lucia Rd, Siyaqhubek Forestry",
+        "suburb": "Anywhere",
+        "postalCode": "3935",
+        "country": "South Africa",
+        "pickupQuoteId": 55029,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059695-r"
+      }
+    },
+    {
+      "id": 10705094,
+      "clientId": "RO-10000059697",
+      "createDate": "20260219090857",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219090857",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0769793014",
+        "recipient": "Tshepang",
+        "email": "",
+        "addressLine1": "56 Jorissen St",
+        "suburb": "Anywhere",
+        "postalCode": "2001",
+        "country": "South Africa",
+        "pickupQuoteId": 55030,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059697-r"
+      }
+    },
+    {
+      "id": 10705095,
+      "clientId": "RO-10000059698",
+      "createDate": "20260219090952",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219090952",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0782208440",
+        "recipient": "Anisha",
+        "email": "",
+        "addressLine1": "8 Breakfree Estate",
+        "suburb": "Anywhere",
+        "postalCode": "1682",
+        "country": "South Africa",
+        "pickupQuoteId": 55031,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059698-r"
+      }
+    },
+    {
+      "id": 10705096,
+      "clientId": "RO-10000059699",
+      "createDate": "20260219091021",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219091021",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0603312666",
+        "recipient": "Pamela",
+        "email": "",
+        "addressLine1": "22 main road Meredale",
+        "suburb": "Anywhere",
+        "postalCode": "2091",
+        "country": "South Africa",
+        "pickupQuoteId": 55032,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059699-r"
+      }
+    },
+    {
+      "id": 10705097,
+      "clientId": "RO-10000059700",
+      "createDate": "20260219091051",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219091051",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0817828718",
+        "recipient": "HEENA",
+        "email": "",
+        "addressLine1": "31 Che Guevara road, Umbilo",
+        "suburb": "Anywhere",
+        "postalCode": "4001",
+        "country": "South Africa",
+        "pickupQuoteId": 55033,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059700-r"
+      }
+    },
+    {
+      "id": 10705098,
+      "clientId": "RO-10000059701",
+      "createDate": "20260219091140",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219091140",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0840770153",
+        "recipient": "Sizakele",
+        "email": "",
+        "addressLine1": "468b Mkonza Street. White City Jabavu",
+        "suburb": "Anywhere",
+        "postalCode": "1809",
+        "country": "South Africa",
+        "pickupQuoteId": 55034,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059701-r"
+      }
+    },
+    {
+      "id": 10705099,
+      "clientId": "RO-10000059703",
+      "createDate": "20260219091210",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219091210",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0840770153",
+        "recipient": "Sizakele",
+        "email": "",
+        "addressLine1": "468b Mkonza Street. White City Jabavu",
+        "suburb": "Anywhere",
+        "postalCode": "1809",
+        "country": "South Africa",
+        "pickupQuoteId": 55035,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059703-r"
+      }
+    },
+    {
+      "id": 10705102,
+      "clientId": "RO-10000059707",
+      "createDate": "20260219091928",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219091929",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0716367798",
+        "recipient": "Sibongiseni",
+        "email": "",
+        "addressLine1": "1 Albany Road/ St Andrews Rd",
+        "suburb": "Anywhere",
+        "postalCode": "2193",
+        "country": "South Africa",
+        "pickupQuoteId": 55038,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059707-r"
+      }
+    },
+    {
+      "id": 10705103,
+      "clientId": "RO-10000059708",
+      "createDate": "20260219092017",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219092017",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0716870313",
+        "recipient": "Jeandre",
+        "email": "",
+        "addressLine1": "189 Roos Street Meyerspark",
+        "suburb": "Anywhere",
+        "postalCode": "0184",
+        "country": "South Africa",
+        "pickupQuoteId": 55039,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059708-r"
+      }
+    },
+    {
+      "id": 10705104,
+      "clientId": "RO-10000059709",
+      "createDate": "20260219092046",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219092046",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0662229243",
+        "recipient": "Fani",
+        "email": "",
+        "addressLine1": "1 Discovery Place",
+        "suburb": "Anywhere",
+        "postalCode": "2196",
+        "country": "South Africa",
+        "pickupQuoteId": 55040,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059709-r"
+      }
+    },
+    {
+      "id": 10705108,
+      "clientId": "RO-10000059735",
+      "createDate": "20260219100907",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219100907",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0814916325",
+        "recipient": "June",
+        "email": "",
+        "addressLine1": "150 satinspar drive, copesville",
+        "suburb": "Anywhere",
+        "postalCode": "3201",
+        "country": "South Africa",
+        "pickupQuoteId": 55041,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059735-r"
+      }
+    },
+    {
+      "id": 10705109,
+      "clientId": "RO-10000059742",
+      "createDate": "20260219101902",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219101902",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0764600577",
+        "recipient": "Happy",
+        "email": "",
+        "addressLine1": "32 Mostert Street",
+        "suburb": "Anywhere",
+        "postalCode": "1201",
+        "country": "South Africa",
+        "pickupQuoteId": 55042,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059742-r"
+      }
+    },
+    {
+      "id": 10705110,
+      "clientId": "RO-10000059744",
+      "createDate": "20260219101936",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219101936",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0677277949",
+        "recipient": "Naledi",
+        "email": "",
+        "addressLine1": "413 joel letsaba",
+        "suburb": "Anywhere",
+        "postalCode": "9499",
+        "country": "South Africa",
+        "pickupQuoteId": 55043,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059744-r"
+      }
+    },
+    {
+      "id": 10705111,
+      "clientId": "RO-10000059745",
+      "createDate": "20260219102109",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219102110",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0677277949",
+        "recipient": "Naledi",
+        "email": "",
+        "addressLine1": "413 joel letsaba",
+        "suburb": "Anywhere",
+        "postalCode": "9499",
+        "country": "South Africa",
+        "pickupQuoteId": 55044,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059745-r"
+      }
+    },
+    {
+      "id": 10705112,
+      "clientId": "RO-10000059747",
+      "createDate": "20260219102141",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219102141",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0613313665",
+        "recipient": "Thato",
+        "email": "",
+        "addressLine1": "350 Lesley Main Road",
+        "suburb": "Anywhere",
+        "postalCode": "8474",
+        "country": "South Africa",
+        "pickupQuoteId": 55045,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059747-r"
+      }
+    },
+    {
+      "id": 10705113,
+      "clientId": "RO-10000059748",
+      "createDate": "20260219102258",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219102258",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0823708575",
+        "recipient": "Mark",
+        "email": "",
+        "addressLine1": "7 Malcolm Road, Rondebosch",
+        "suburb": "Anywhere",
+        "postalCode": "7700",
+        "country": "South Africa",
+        "pickupQuoteId": 55046,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059748-r"
+      }
+    },
+    {
+      "id": 10705116,
+      "clientId": "RO-10000059772",
+      "createDate": "20260219111929",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219111929",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0731600843",
+        "recipient": "Candice",
+        "email": "",
+        "addressLine1": "340 Percy Osborn Road, Sanzala, Flat 546",
+        "suburb": "Anywhere",
+        "postalCode": "4001",
+        "country": "South Africa",
+        "pickupQuoteId": 55048,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059772-r"
+      }
+    },
+    {
+      "id": 10705124,
+      "clientId": "RO-10000059840",
+      "createDate": "20260219123628",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260219123629",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260226000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260220",
+        "contactNo": "0743040947",
+        "recipient": "Nokulunga",
+        "email": "",
+        "addressLine1": "12 Hornsey Road mowbray,7700",
+        "suburb": "Anywhere",
+        "postalCode": "7700",
+        "country": "South Africa",
+        "pickupQuoteId": 55053,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000059840-r"
+      }
+    },
+    {
+      "id": 10705314,
+      "clientId": "RO-10000060022",
+      "createDate": "20260220062310",
+      "type": {
+        "id": 1,
+        "description": "Supplier"
+      },
+      "status": {
+        "code": 203,
+        "timeStamp": "20260220093848",
+        "description": "Processing complete"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260223000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 53
+    },
+    {
+      "id": 10705528,
+      "clientId": "RO-10000060074",
+      "createDate": "20260220080650",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220080651",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260224000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0828292635",
+        "recipient": "Amy",
+        "email": "",
+        "addressLine1": "53 8th Ave, Parktown North",
+        "suburb": "Anywhere",
+        "postalCode": "2193",
+        "country": "South Africa",
+        "pickupQuoteId": 55067,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060074-r"
+      }
+    },
+    {
+      "id": 10705536,
+      "clientId": "RO-10000060081",
+      "createDate": "20260220081737",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220081737",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260302000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 3,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0729275556",
+        "recipient": "Lauren",
+        "email": "",
+        "addressLine1": "33a Gowrie Avenue",
+        "suburb": "Anywhere",
+        "postalCode": "3280",
+        "country": "South Africa",
+        "pickupQuoteId": 55069,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060081-r"
+      }
+    },
+    {
+      "id": 10705537,
+      "clientId": "RO-10000060083",
+      "createDate": "20260220081833",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220081834",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260302000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0763441594",
+        "recipient": "Sphelelisiwe",
+        "email": "",
+        "addressLine1": "29 Margaret street",
+        "suburb": "Anywhere",
+        "postalCode": "3276",
+        "country": "South Africa",
+        "pickupQuoteId": 55070,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060083-r"
+      }
+    },
+    {
+      "id": 10705538,
+      "clientId": "RO-10000060084",
+      "createDate": "20260220081916",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220081916",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0837680245",
+        "recipient": "Babalwa",
+        "email": "",
+        "addressLine1": "2 Strand Road",
+        "suburb": "Anywhere",
+        "postalCode": "7534",
+        "country": "South Africa",
+        "pickupQuoteId": 55071,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060084-r"
+      }
+    },
+    {
+      "id": 10705539,
+      "clientId": "RO-10000060086",
+      "createDate": "20260220082000",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082000",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0670287822",
+        "recipient": "Asanda",
+        "email": "",
+        "addressLine1": "Casualty",
+        "suburb": "Anywhere",
+        "postalCode": "3370",
+        "country": "South Africa",
+        "pickupQuoteId": 55072,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060086-r"
+      }
+    },
+    {
+      "id": 10705541,
+      "clientId": "RO-10000060088",
+      "createDate": "20260220082054",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082054",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260224000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0713626335",
+        "recipient": "Caroline",
+        "email": "",
+        "addressLine1": "40 8th Avenue",
+        "suburb": "Anywhere",
+        "postalCode": "2109",
+        "country": "South Africa",
+        "pickupQuoteId": 55073,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060088-r"
+      }
+    },
+    {
+      "id": 10705543,
+      "clientId": "RO-10000060090",
+      "createDate": "20260220082116",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082116",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0718756898",
+        "recipient": "Mallory",
+        "email": "",
+        "addressLine1": "N12 Business Park, N12 Memorial Road",
+        "suburb": "Anywhere",
+        "postalCode": "8301",
+        "country": "South Africa",
+        "pickupQuoteId": 55074,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060090-r"
+      }
+    },
+    {
+      "id": 10705544,
+      "clientId": "RO-10000060092",
+      "createDate": "20260220082145",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082145",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260302000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0671226029",
+        "recipient": "Neziwe",
+        "email": "",
+        "addressLine1": "29 Nojoli street",
+        "suburb": "Anywhere",
+        "postalCode": "5850",
+        "country": "South Africa",
+        "pickupQuoteId": 55075,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060092-r"
+      }
+    },
+    {
+      "id": 10705546,
+      "clientId": "RO-10000060094",
+      "createDate": "20260220082323",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082323",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260224000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0787412877",
+        "recipient": "Naeema",
+        "email": "",
+        "addressLine1": "87 9th street,",
+        "suburb": "Anywhere",
+        "postalCode": "2196",
+        "country": "South Africa",
+        "pickupQuoteId": 55076,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060094-r"
+      }
+    },
+    {
+      "id": 10705547,
+      "clientId": "RO-10000060099",
+      "createDate": "20260220082728",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082729",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260302000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0833556844",
+        "recipient": "Vuyo",
+        "email": "",
+        "addressLine1": "R61 Lusikisiki",
+        "suburb": "Anywhere",
+        "postalCode": "4820",
+        "country": "South Africa",
+        "pickupQuoteId": 55077,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060099-r"
+      }
+    },
+    {
+      "id": 10705548,
+      "clientId": "RO-10000060100",
+      "createDate": "20260220082750",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082750",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260224000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0679641200",
+        "recipient": "Miliswa",
+        "email": "",
+        "addressLine1": "5 Bophelo Road. Prinshof 349-Jr. Pathology building. Cytology Department",
+        "suburb": "Anywhere",
+        "postalCode": "0084",
+        "country": "South Africa",
+        "pickupQuoteId": 55078,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060100-r"
+      }
+    },
+    {
+      "id": 10705549,
+      "clientId": "RO-10000060102",
+      "createDate": "20260220082825",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220082826",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260224000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0725161783",
+        "recipient": "Judith",
+        "email": "",
+        "addressLine1": "96 bergrivier drive",
+        "suburb": "Anywhere",
+        "postalCode": "1619",
+        "country": "South Africa",
+        "pickupQuoteId": 55079,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060102-r"
+      }
+    },
+    {
+      "id": 10705550,
+      "clientId": "RO-10000060105",
+      "createDate": "20260220083356",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220083356",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0713328255",
+        "recipient": "Robyn",
+        "email": "",
+        "addressLine1": "22 Watsonia Crescent, Big Bay",
+        "suburb": "Anywhere",
+        "postalCode": "7441",
+        "country": "South Africa",
+        "pickupQuoteId": 55080,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060105-r"
+      }
+    },
+    {
+      "id": 10705551,
+      "clientId": "RO-10000060106",
+      "createDate": "20260220083520",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220083520",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260224000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0716127190",
+        "recipient": "Gerda",
+        "email": "",
+        "addressLine1": "17 William Stow Street",
+        "suburb": "Anywhere",
+        "postalCode": "1947",
+        "country": "South Africa",
+        "pickupQuoteId": 55081,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060106-r"
+      }
+    },
+    {
+      "id": 10705552,
+      "clientId": "RO-10000060107",
+      "createDate": "20260220083631",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220083631",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260224000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0609349421",
+        "recipient": "Simphiwe",
+        "email": "",
+        "addressLine1": "2252 Legwale street, Moletsane Soweto",
+        "suburb": "Anywhere",
+        "postalCode": "1868",
+        "country": "South Africa",
+        "pickupQuoteId": 55082,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060107-r"
+      }
+    },
+    {
+      "id": 10705553,
+      "clientId": "RO-10000060108",
+      "createDate": "20260220083719",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220083719",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 2,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0746555838",
+        "recipient": "Sthabile",
+        "email": "",
+        "addressLine1": "39 Churchill Road Greyville",
+        "suburb": "Anywhere",
+        "postalCode": "4001",
+        "country": "South Africa",
+        "pickupQuoteId": 55083,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060108-r"
+      }
+    },
+    {
+      "id": 10705554,
+      "clientId": "RO-10000060110",
+      "createDate": "20260220083758",
+      "type": {
+        "id": 3,
+        "description": "Return"
+      },
+      "status": {
+        "code": 210,
+        "timeStamp": "20260220083758",
+        "description": "Scheduled for pickup with courier"
+      },
+      "deliveryInfo": {
+        "customer": "xyz",
+        "estimatedArrivalDate": "20260227000000",
+        "traderPaid": false,
+        "courierPaid": false,
+        "totalBoxes": 0,
+        "takealot": false,
+        "bookingDate": "0001-01-01T00:00:00Z"
+      },
+      "numItems": 1,
+      "pickupInfo": {
+        "pickupId": "00000000-0000-0000-0000-000000000000",
+        "pickupDate": "20260223",
+        "contactNo": "0828970443",
+        "recipient": "Dani",
+        "email": "",
+        "addressLine1": "27 Blackheath Road",
+        "suburb": "Anywhere",
+        "postalCode": "8005",
+        "country": "South Africa",
+        "pickupQuoteId": 55084,
+        "waybillNo": "AWAITING TRACKING",
+        "parcelCount": 0,
+        "totalMassG": 0,
+        "courierReference": "inboundro10000060110-r"
+      }
+    }
+  ]
+}
