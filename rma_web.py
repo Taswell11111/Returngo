@@ -720,6 +720,16 @@ def main():
 
     # --- SIDEBAR ---
     with st.sidebar:
+        st.subheader("View Scope")
+        consolidated_option = "All Brands (Consolidated)"
+        scope_options = [consolidated_option] + [s["name"] for s in STORES]
+        selected_scope = st.radio(
+            "Choose a brand scope",
+            options=scope_options,
+            index=0,
+            help="Use the consolidated option for a high-level view across all brands.",
+        )
+
         st.subheader("Data Operations")
         if st.button("🚀 Sync All Stores", type="primary"):
             perform_sync(full=True)
@@ -749,15 +759,14 @@ def main():
     # --- HEADER ---
     st.title("Bounty Brands ReturnGO Hub")
     
-    # GLOBAL STORE FILTER
-    selected_stores = st.multiselect(
-        "Filter by Store", 
-        options=[s["name"] for s in STORES],
-        default=[],
-        help="Leave empty to view all stores"
-    )
-    
-    target_urls = [s["url"] for s in STORES if s["name"] in selected_stores] if selected_stores else STORE_URLS
+    if selected_scope == consolidated_option:
+        target_urls = STORE_URLS
+        scope_label = "All five brands"
+    else:
+        target_urls = [s["url"] for s in STORES if s["name"] == selected_scope]
+        scope_label = selected_scope
+
+    st.caption(f"Viewing scope: **{scope_label}**")
 
     # --- LOAD DATA ---
     raw_data = load_open_rmas(st.session_state.get("cache_version", 0))
