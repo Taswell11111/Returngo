@@ -12,7 +12,6 @@ import html
 from datetime import datetime, timedelta, timezone, date
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from sqlalchemy import create_engine, text, Engine
 import concurrent.futures
 from typing import Optional, Tuple, Dict, Callable, Set, Union, Any, Mapping, List, Literal
 from returngo_api import api_url, RMA_COMMENT_PATH
@@ -24,9 +23,12 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 if not logging.getLogger().hasHandlers():
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.DEBUG,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
+# Suppress noisy dependency logs
+logging.getLogger('watchdog.observers.inotify_buffer').setLevel(logging.WARNING)
+
 
 # Suppress the "missing ScriptRunContext" warning
 class NoScriptRunContextWarningFilter(logging.Filter):
@@ -39,105 +41,19 @@ script_run_context_logger.addFilter(NoScriptRunContextWarningFilter())
 # ==========================================
 # NEW: Data classes for enhanced features
 # ==========================================
-@dataclass
-class UserSettings:
-    theme: str = "dark"  # dark, light, auto
-    favorites: List[str] = field(default_factory=list)
-    export_presets: Dict[str, Dict] = field(default_factory=dict)
-    performance_metrics: bool = True
-    keyboard_shortcuts: bool = True
-
-@dataclass
-class PerformanceMetrics:
-    api_call_times: List[float] = field(default_factory=list)
-    cache_hit_rate: float = 0.0
-    last_sync_duration: float = 0.0
-    avg_response_time: float = 0.0
-
-class Theme(Enum):
-    DARK = "dark"
-    LIGHT = "light"
-    AUTO = "auto"
+from app_classes import UserSettings, PerformanceMetrics, Theme
 
 # ==========================================
 # 1a. CONFIGURATION
 # ==========================================
-@st.cache_resource
-def init_database() -> Optional[Engine]:
-    """Initializes a robust, pooled database connection using settings from Streamlit secrets."""
-    logger.info("Initializing database connection from Streamlit secrets...")
-    try:
-        creds = st.secrets["connections"]["postgresql"]
-        dialect = creds.get("dialect", "postgresql")
-        driver = creds.get("driver")
-        user = creds["username"]
-        password = creds["password"]
-        host = creds["host"]
-        port = creds["port"]
-        database = creds["database"]
-
-        db_url = f"{dialect}{f'+{driver}' if driver else ''}://{user}:{password}@{host}:{port}/{database}"
-        connect_args = {"timeout": 60}
-
-        if driver == "pg8000" and creds.get("sslmode") == "require":
-            connect_args["ssl_context"] = True
-        elif "sslmode" in creds:
-            db_url += f"?sslmode={creds['sslmode']}"
-
-        logger.info(f"Connecting to database: {dialect} on {host}:{port}/{database}")
-
-        engine = create_engine(
-            db_url,
-            pool_pre_ping=True,
-            connect_args=connect_args,
-        )
-
-        with engine.begin() as connection:
-            connection.execute(text("""
-            CREATE TABLE IF NOT EXISTS rmas (
-                rma_id TEXT PRIMARY KEY,
-                store_url TEXT,
-                status TEXT,
-                created_at TIMESTAMP WITH TIME ZONE,
-                json_data JSONB,
-                last_fetched TIMESTAMP WITH TIME ZONE,
-                courier_status TEXT,
-                courier_last_checked TIMESTAMP WITH TIME ZONE,
-                received_first_seen TIMESTAMP WITH TIME ZONE
-            );
-            """))
-            connection.execute(text("""
-            CREATE TABLE IF NOT EXISTS sync_logs (
-                scope TEXT PRIMARY KEY,
-                last_sync_iso TIMESTAMP WITH TIME ZONE
-            );
-            """))
-        logger.info("Database tables verified and connection is ready.")
-        return engine
-
-    except KeyError as e:
-        logger.critical(f"Database configuration error: Missing key {e} in [connections.postgresql] secrets.")
-        st.error(f"Application error: Database configuration is missing required key: {e}. Please check your secrets.toml file.")
-        st.stop()
-        return None
-    except Exception as e:
-        logger.critical(f"Fatal error during database initialization: {e}", exc_info=True)
-        st.error(f"Application error: Could not connect to the database. Details: {e}")
-        st.stop()
-        return None
-        
-# Initialize the database connection engine at the module level
-engine = init_database()
 
 # Load API secrets
 try:
     MY_API_KEY = st.secrets["RETURNGO_API_KEY"]
-    PARCEL_NINJA_TOKEN = st.secrets.get("PARCEL_NINJA_TOKEN")
 except KeyError:
     st.error("Application error: Missing 'RETURNGO_API_KEY' in Streamlit secrets.")
     st.stop()
     MY_API_KEY = None
-    PARCEL_NINJA_TOKEN = None
 STORE_URL = "levis-sa.myshopify.com"
 
 # Efficiency controls
@@ -160,7 +76,6 @@ COURIER_STATUS_OPTIONS = [
 RATE_LIMIT_HIT = threading.Event()
 RATE_LIMIT_INFO: Dict[str, Union[int, str, datetime, None]] = {"remaining": None, "limit": None, "reset": None, "updated_at": None}
 RATE_LIMIT_LOCK = threading.Lock()
-PARCEL_NINJA_TOKEN: Optional[str] = None
 df_view = pd.DataFrame()
 counts: Dict[str, int] = {}
 
@@ -223,2908 +138,1770 @@ def save_performance_metrics(metrics: PerformanceMetrics):
     except Exception as e:
         logger.error(f"Failed to save performance metrics: {e}")
 
+def update_performance_metrics(api_time: float):
+    """Update performance metrics with new API call time."""
+    metrics = load_performance_metrics()
+    metrics.api_call_times.append(api_time)
+    if len(metrics.api_call_times) > 100:
+        metrics.api_call_times = metrics.api_call_times[-100:]
+    if metrics.api_call_times:
+        metrics.avg_response_time = sum(metrics.api_call_times) / len(metrics.api_call_times)
+    save_performance_metrics(metrics)
+
 # ==========================================
-# 2. HTTP SESSIONS + RATE LIMITING
+# 2. SAFE UTILITIES
 # ==========================================
-_thread_local = threading.local()
-_rate_lock = threading.Lock()
-_last_req_ts = 0.0
+def safe_parse_date_iso(s: Optional[str]) -> Optional[datetime]:
+    """Parses ISO8601 timestamp or returns None."""
+    if not s or not isinstance(s, str):
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        return None
 
 
-def _now_utc() -> datetime:
-    return datetime.now(timezone.utc)
+def format_date(dt: Optional[datetime], fmt: str = "%Y-%m-%d %H:%M") -> str:
+    """Safely format a datetime, returning '-' if None."""
+    if not dt:
+        return "-"
+    return dt.strftime(fmt)
 
 
-def _iso_utc(dt: datetime) -> str:
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat()
+def safe_get(data: Any, path: str, default=None) -> Any:
+    """Safely extract nested dict value using dot notation."""
+    if not isinstance(data, dict):
+        return default
+    keys = path.split(".")
+    val = data
+    for k in keys:
+        if not isinstance(val, dict):
+            return default
+        val = val.get(k, default)
+        if val is None:
+            return default
+    return val
 
 
-def _append_log_entry(log_key: str, message: str, *, level: str = "info", limit: int = 200) -> None:
-    if not message:
-        return
-    ts = datetime.now().strftime("%H:%M:%S")
-    entry = f"[{ts}] {message}"
-    if level and level != "info":
-        entry = f"[{ts}] {level.upper()}: {message}"
-    log_entries: List[str] = st.session_state.get(log_key, [])
-    log_entries.append(entry)
-    st.session_state[log_key] = log_entries[-limit:]
+def compute_days_since(from_date: Optional[datetime]) -> int:
+    """Calculate how many days ago `from_date` was."""
+    if not from_date:
+        return 0
+    now_utc = datetime.now(timezone.utc)
+    from_date_utc = from_date.astimezone(timezone.utc) if from_date.tzinfo else from_date.replace(tzinfo=timezone.utc)
+    delta = now_utc - from_date_utc
+    return delta.days
 
 
-def append_ops_log(message: str, *, level: str = "info") -> None:
-    _append_log_entry("ops_log", message, level=level)
+def get_event_date(rma_data: dict, event_name: str) -> Optional[datetime]:
+    """Extracts the date for a specific event from the RMA events list."""
+    # Check both top-level events and rmaSummary.events
+    events = rma_data.get("events", [])
+    if not events:
+        events = safe_get(rma_data, "rmaSummary.events", [])
+    
+    for event in events:
+        if event.get("eventName") == event_name:
+            return safe_parse_date_iso(event.get("eventDate"))
+    return None
 
 
-def append_schema_log(message: str, *, level: str = "info") -> None:
-    _append_log_entry("schema_log", message, level=level)
+def get_received_date_from_events_or_comments(rma_data: dict) -> Optional[datetime]:
+    """
+    Gets the shipment received date, prioritizing the 'SHIPMENT_RECEIVED' event,
+    but falling back to the earliest system comment containing 'RECEIVED'.
+    """
+    # 1. Prioritize the official event
+    event_date = get_event_date(rma_data, "SHIPMENT_RECEIVED")
+    if event_date:
+        return event_date
+
+    # 2. Fallback to searching comments
+    comments = safe_get(rma_data, "comments", [])
+    if not comments:
+        return None
+
+    received_comment_dates = []
+    for comment in comments:
+        html_text = comment.get("htmlText", "")
+        # The user's snippet is: "Shipment &lt;strong&gt;RECEIVED&lt;/strong&gt;"
+        if "RECEIVED" in html_text.upper():
+            comment_date = safe_parse_date_iso(comment.get("datetime"))
+            if comment_date:
+                received_comment_dates.append(comment_date)
+    
+    # Return the earliest date found in comments if any
+    return min(received_comment_dates) if received_comment_dates else None
 
 
-def _sleep_for_rate_limit():
-    global _last_req_ts
-    if RG_RPS <= 0:
-        return
-    min_interval = 1.0 / float(RG_RPS)
-    with _rate_lock:
-        now = time.time()
-        wait = (_last_req_ts + min_interval) - now
-        if wait > 0:
-            time.sleep(wait)
-        _last_req_ts = time.time()
+def get_resolution_types(rma_data: dict) -> Set[str]:
+    """Gets a set of all unique resolution types from the RMA items."""
+    items = safe_get(rma_data, "items", [])
+    if not items:
+        return set()
+    return {item.get("resolutionType") for item in items if item.get("resolutionType")}
 
+def has_tracking_update_comment(rma_data: dict) -> bool:
+    """Checks if a comment indicating a tracking update exists."""
+    comments = safe_get(rma_data, "comments", [])
+    return any("was updated" in str(c.get("htmlText", "")).lower() for c in comments)
 
-def get_thread_session() -> requests.Session:
-    s = getattr(_thread_local, "session", None)
-    if s is not None:
-        return s
-
-    s = requests.Session()
-    retries = Retry(
-        total=5,
-        connect=5,
-        read=5,
-        status=5,
-        backoff_factor=1,
-        status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=frozenset(["GET", "PUT", "POST"]),
-        respect_retry_after_header=True,
-        raise_on_status=False,
+def get_requests_session() -> requests.Session:
+    """Creates a session with retry logic for HTTP requests."""
+    session = requests.Session()
+    retry_strategy = Retry(
+        total=3,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET", "POST"],
+        backoff_factor=2,
     )
-    s.mount("https://", HTTPAdapter(max_retries=retries))
-    _thread_local.session = s
-    return s
-
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 def get_parcel_session() -> requests.Session:
-    s = getattr(_thread_local, "parcel_session", None)
-    if s is not None:
-        return s
+    """Creates a dedicated session for the Parcel Ninja scraper with retries."""
+    session = getattr(threading.local(), "parcel_session", None)
+    if session is not None:
+        return session
 
-    s = requests.Session()
-    retries = Retry(
+    session = requests.Session()
+    retry_strategy = Retry(
         total=3,
-        connect=3,
-        read=3,
-        status=3,
-        backoff_factor=0.7,
-        status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=frozenset(["GET"]),
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        backoff_factor=1,
         respect_retry_after_header=True,
-        raise_on_status=False,
     )
-    s.mount("https://", HTTPAdapter(max_retries=retries))
-    _thread_local.parcel_session = s
-    return s
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    session.mount("https://", adapter)
+    # Initialize _thread_local if it doesn't exist
+    setattr(threading.local(), "parcel_session", session)
+    return session
 
 
-def rg_headers() -> Dict[str, Optional[str]]:
-    return {"x-api-key": MY_API_KEY, "X-API-KEY": MY_API_KEY, "x-shop-name": STORE_URL}
-
-
-def update_rate_limit_info(headers: Mapping[str, Optional[str]]):
-    if not headers:
-        return
-    lower = {str(k).lower(): v for k, v in headers.items()}
-    remaining = (
-        lower.get("x-ratelimit-remaining")
-        or lower.get("x-rate-limit-remaining")
-        or lower.get("ratelimit-remaining")
-    )
-    limit = (
-        lower.get("x-ratelimit-limit")
-        or lower.get("x-rate-limit-limit")
-        or lower.get("ratelimit-limit")
-    )
-    reset = (
-        lower.get("x-ratelimit-reset")
-        or lower.get("x-rate-limit-reset")
-        or lower.get("ratelimit-reset")
-    )
-
-    if remaining is None and limit is None and reset is None:
-        return
-
-    def to_int(val):
-        if val is None:
-            return None
-        sval = str(val).strip()
-        return int(sval) if sval.isdigit() else sval
-
+def update_rate_limit_info(response_headers: Mapping[str, str]):
+    """Updates the global rate limit state from response headers."""
     with RATE_LIMIT_LOCK:
-        RATE_LIMIT_INFO["remaining"] = to_int(remaining)
-        RATE_LIMIT_INFO["limit"] = to_int(limit)
-        RATE_LIMIT_INFO["reset"] = to_int(reset)
-        RATE_LIMIT_INFO["updated_at"] = _now_utc()
-
-
-def rg_request(method: str, url: str, *, headers=None, timeout=15, json_body=None):
-    start_time = time.time()
-    logger.info(f"rg_request: Making {method} request to {url}")
-    session: requests.Session = get_thread_session()
-    headers = headers or rg_headers()
-
-    backoff = 1
-    res = None
-    for _attempt in range(1, 6):
-        _sleep_for_rate_limit()
-        logger.info(f"rg_request: Attempt {_attempt}...")
-        res = session.request(method, url, headers=headers, timeout=timeout, json=json_body)
-        logger.info(f"rg_request: Request completed with status {res.status_code if res else 'None'}")
-        update_rate_limit_info(res.headers)
-        if res.status_code != 429:
-            end_time = time.time()
-            # Track performance metrics
-            if "performance_metrics" in st.session_state:
-                st.session_state.performance_metrics.api_call_times.append(end_time - start_time)
-                if len(st.session_state.performance_metrics.api_call_times) > 100:
-                    st.session_state.performance_metrics.api_call_times = st.session_state.performance_metrics.api_call_times[-100:]
-            return res
-
-        RATE_LIMIT_HIT.set()
-
-        ra = res.headers.get("Retry-After")
-        if ra and ra.isdigit():
-            sleep_s = int(ra)
-        else:
-            sleep_s = backoff
-            backoff = min(backoff * 2, 30)
-
-        time.sleep(sleep_s)
-
-    return None
-
+        if "X-RateLimit-Remaining" in response_headers:
+            RATE_LIMIT_INFO["remaining"] = response_headers.get("X-RateLimit-Remaining")
+        if "X-RateLimit-Limit" in response_headers:
+            RATE_LIMIT_INFO["limit"] = response_headers.get("X-RateLimit-Limit")
+        if "X-RateLimit-Reset" in response_headers:
+            reset_str = response_headers.get("X-RateLimit-Reset")
+            if reset_str:
+                try:
+                    RATE_LIMIT_INFO["reset"] = datetime.fromtimestamp(int(reset_str), tz=timezone.utc)
+                except (ValueError, TypeError):
+                    pass
+        RATE_LIMIT_INFO["updated_at"] = datetime.now(timezone.utc)
 
 # ==========================================
-# 3. DATABASE
+# NEW FUNCTIONS FOR ENHANCED FEATURES
 # ==========================================
-def upsert_rma(rma_id: str, status: str, created_at: str, payload: dict,
-               courier_status: Optional[str] = None, courier_checked_iso: Optional[str] = None):
-    now_iso = _iso_utc(_now_utc())
+
+def get_credit_date(rma_data: dict) -> Optional[datetime]:
+    """
+    Extracts the date of the most recent successful credit/refund transaction.
+    """
+    transactions = safe_get(rma_data, "transactions", [])
     
-    created_at_dt = None
-    if created_at:
-        try:
-            created_at_dt = pd.to_datetime(created_at).tz_localize('UTC')
-        except Exception:
-            created_at_dt = None
-
-    courier_checked_dt = None
-    if courier_checked_iso:
-        try:
-            courier_checked_dt = pd.to_datetime(courier_checked_iso).tz_localize('UTC')
-        except Exception:
-            courier_checked_dt = None
-
-    if engine is None:
-        logger.error("Database engine not initialized, cannot upsert RMA %s", rma_id)
-        return
+    credit_transactions = []
+    for transaction in transactions:
+        # Look for refund-related transaction types
+        transaction_type = transaction.get("type", "").lower()
+        transaction_status = transaction.get("status", "").lower()
         
-    with engine.connect() as connection:
-        select_query = text("SELECT courier_status, courier_last_checked, received_first_seen FROM rmas WHERE rma_id=:rma_id")
-        result = connection.execute(select_query, {"rma_id": rma_id}).fetchone()
-
-        existing_cstat = result[0] if result else None
-        existing_cchk = result[1] if result else None
-        existing_received = result[2] if result else None
-
-        if courier_status is None:
-            courier_status = existing_cstat
-        if courier_checked_iso is None and existing_cchk:
-            courier_checked_dt = existing_cchk
+        # Common refund/credit transaction types
+        refund_types = {"refund", "credit", "reimbursement", "payment"}
+        is_refund = any(refund_type in transaction_type for refund_type in refund_types)
         
-        received_seen = existing_received
-        if status == "Received" and not existing_received:
-            received_seen = now_iso
-
-        insert_query = text("""
-        INSERT INTO rmas (rma_id, store_url, status, created_at, json_data, last_fetched, courier_status, courier_last_checked, received_first_seen)
-        VALUES (:rma_id, :store_url, :status, :created_at, CAST(:json_data AS JSONB), :last_fetched, :courier_status, :courier_last_checked, :received_first_seen)
-        ON CONFLICT (rma_id) DO UPDATE SET
-            store_url = EXCLUDED.store_url,
-            status = EXCLUDED.status,
-            created_at = EXCLUDED.created_at,
-            json_data = EXCLUDED.json_data,
-            last_fetched = EXCLUDED.last_fetched,
-            courier_status = EXCLUDED.courier_status,
-            courier_last_checked = EXCLUDED.courier_last_checked,
-            received_first_seen = EXCLUDED.received_first_seen;
-        """)
-        
-        connection.execute(insert_query, {
-            "rma_id": str(rma_id),
-            "store_url": STORE_URL,
-            "status": status,
-            "created_at": created_at_dt,
-            "json_data": payload,
-            "last_fetched": now_iso,
-            "courier_status": courier_status,
-            "courier_last_checked": courier_checked_dt,
-            "received_first_seen": received_seen
-        })
-        connection.commit()
-
-
-def delete_rmas(rma_ids):
-    if not rma_ids:
-        return
-    if isinstance(rma_ids, (str, bytes)):
-        rma_ids = [rma_ids]
-
-    seen: Set[str] = set()
-    normalized_ids = []
-    for i in (rma_ids or []):
-        if i is None:
-            continue
-        s = str(i)
-        if s == "":
-            continue
-        if s in seen:
-            continue
-        seen.add(s)
-        normalized_ids.append(s)
-    if not normalized_ids:
-        return
+        if is_refund and transaction_status in ["success", "completed", "succeeded"]:
+            credit_date = safe_parse_date_iso(transaction.get("createdAt"))
+            if credit_date:
+                credit_transactions.append(credit_date)
     
-    if engine is None:
-        return
-        
-    try:
-        with engine.connect() as connection:
-            delete_query = text("DELETE FROM rmas WHERE rma_id = ANY(:rma_ids) AND store_url=:store_url")
-            connection.execute(delete_query, {"rma_ids": normalized_ids, "store_url": STORE_URL})
-            connection.commit()
-            if "cache_version" in st.session_state:
-                st.session_state.cache_version += 1
-            logger.info("Deleted %s RMAs from cache", len(normalized_ids))
-    except Exception as e:
-        logger.error("Failed to delete RMAs: %s", e)
-        st.error(f"Failed to delete RMAs: {e}")
-        raise
+    # Return the most recent credit date
+    return max(credit_transactions) if credit_transactions else None
 
-
-def get_rma(rma_id: str):
-    if engine is None:
-        return None
-
-    with engine.connect() as connection:
-        query = text("""
-            SELECT json_data, last_fetched, courier_status, courier_last_checked, received_first_seen 
-            FROM rmas WHERE rma_id=:rma_id
-        """)
-        row = connection.execute(query, {"rma_id": str(rma_id)}).fetchone()
-
-    if not row:
-        return None
-
-    payload = row[0]
-    payload["_local_courier_status"] = row[2]
-    payload["_local_courier_checked"] = row[3].isoformat() if row[3] else None
-    payload["_local_received_first_seen"] = row[4].isoformat() if row[4] else None
-    return payload, row[1].isoformat() if row[1] else None
-
-
-def get_all_open_from_db():
-    if engine is None:
-        return []
-
-    with engine.connect() as connection:
-        query = text(f"""
-            SELECT json_data, courier_status, courier_last_checked, received_first_seen
-            FROM rmas
-            WHERE store_url=:store_url AND status = ANY(:statuses)
-        """)
-        rows = connection.execute(query, {"store_url": STORE_URL, "statuses": ACTIVE_STATUSES}).fetchall()
-
-    results = []
-    for js, cstat, cchk, rcv_seen in rows:
-        data = js
-        data["_local_courier_status"] = cstat
-        data["_local_courier_checked"] = cchk.isoformat() if cchk else None
-        data["_local_received_first_seen"] = rcv_seen.isoformat() if rcv_seen else None
-        results.append(data)
-    return results
-
-
-@st.cache_data(show_spinner=False, ttl=60)
-def load_open_rmas(_cache_version: int):
-    return get_all_open_from_db()
-
-
-def get_local_ids_for_status(status: str):
-    if engine is None:
-        return set()
-    with engine.connect() as connection:
-        query = text("SELECT rma_id FROM rmas WHERE store_url=:store_url AND status=:status")
-        rows = connection.execute(query, {"store_url": STORE_URL, "status": status}).fetchall()
-    return {r[0] for r in rows}
-
-
-def set_last_sync(scope: str, dt: datetime):
-    if engine is None:
-        return
-    with engine.connect() as connection:
-        query = text("""
-            INSERT INTO sync_logs (scope, last_sync_iso) 
-            VALUES (:scope, :last_sync_iso)
-            ON CONFLICT (scope) DO UPDATE SET last_sync_iso = :last_sync_iso;
-        """)
-        connection.execute(query, {"scope": scope, "last_sync_iso": dt})
-        connection.commit()
-
-
-def get_last_sync(scope: str) -> Optional[datetime]:
-    if engine is None:
-        return None
-        
-    with engine.connect() as connection:
-        query = text("SELECT last_sync_iso FROM sync_logs WHERE scope=:scope")
-        row = connection.execute(query, {"scope": scope}).fetchone()
-        if row and row[0]:
-            try:
-                return row[0]
-            except Exception:
-                return None
-        return None
-
-def clear_db():
-    if engine is None:
+def has_tracking_number_update(rma_data: dict) -> bool:
+    """
+    Checks if there's any comment indicating a tracking number update.
+    Common patterns: 'tracking number updated', 'new tracking', 'updated to'
+    """
+    comments = safe_get(rma_data, "comments", [])
+    if not comments:
         return False
-    try:
-        with engine.begin() as connection:
-            connection.execute(text("TRUNCATE TABLE rmas, sync_logs;"))
-        return True
-    except Exception as e:
-        logger.error(f"Failed to clear PostgreSQL tables: {e}")
-        st.error(f"Failed to clear PostgreSQL tables: {e}")
-        return False
+    
+    for comment in comments:
+        html_text = comment.get("htmlText", "").lower()
+        # Look for patterns indicating tracking update
+        patterns = [
+            "tracking number was updated",
+            "new tracking number",
+            "updated tracking",
+            "tracking updated to",
+            "changed tracking",
+            "updated waybill"
+        ]
+        
+        if any(pattern in html_text for pattern in patterns):
+            return True
+    
+    return False
+
+def get_tracking_number_with_indicator(json_data: dict) -> str:
+    """
+    Returns tracking number with update indicator if tracking was updated.
+    """
+    tracking_number = ""
+    shipments = safe_get(json_data, "shipments", [])
+    if shipments and isinstance(shipments, list) and len(shipments) > 0:
+        tracking_number = safe_get(shipments[0], "trackingNumber", "")
+    
+    # Check if tracking was updated
+    if has_tracking_number_update(json_data):
+        return f"{tracking_number} ↻"  # Add update indicator
+    
+    return tracking_number
+
+def get_last_rma_update(rma_data: dict) -> str:
+    """
+    Retrieves the most recent comment from the RMA timeline.
+    Returns formatted string: "dd-mm-yy hh:mm - [comment text]"
+    """
+    comments = safe_get(rma_data, "comments", [])
+    if not comments:
+        return ""
+    
+    # Sort comments by datetime (newest first)
+    sorted_comments = sorted(
+        comments,
+        key=lambda c: safe_parse_date_iso(c.get("datetime")) or datetime.min,
+        reverse=True
+    )
+    
+    # Get the most recent comment
+    latest_comment = sorted_comments[0]
+    comment_date = safe_parse_date_iso(latest_comment.get("datetime"))
+    html_text = latest_comment.get("htmlText", "")
+    
+    # Extract text from HTML (remove tags)
+    # Simple HTML tag removal - for more complex cases, use BeautifulSoup
+    plain_text = re.sub(r'<[^>]+>', '', html_text)
+    plain_text = html.unescape(plain_text).strip()
+    
+    # Truncate if too long
+    if len(plain_text) > 100:
+        plain_text = plain_text[:97] + "..."
+    
+    if comment_date:
+        formatted_date = comment_date.strftime("%d-%m-%y %H:%M")
+        return f"{formatted_date} - {plain_text}"
+    
+    return plain_text
 
 # ==========================================
-# 4. COURIER STATUS
+# 3. RATE LIMITER
 # ==========================================
-def _extract_json_object(html: str, start_pos: int) -> Optional[str]:
-    depth = 0
-    in_string = False
-    escape = False
+class RateLimiter:
+    """Enforces calls/second rate limits for API calls."""
 
-    for i in range(start_pos, len(html)):
-        char = html[i]
+    def __init__(self, calls_per_second: float):
+        self.calls_per_second = calls_per_second
+        self.interval = 1.0 / calls_per_second if calls_per_second > 0 else 0
+        self.last_call = 0.0
+        self.lock = threading.Lock()
 
-        if in_string:
-            if escape:
-                escape = False
-            elif char == "\\":
-                escape = True
-            elif char == '"':
-                in_string = False
-            continue
-
-        if char == '"':
-            in_string = True
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return html[start_pos : i + 1]
-
-        if depth < 0:
-            return None
-
-    return None
+    def wait_if_needed(self):
+        """Blocks until we're allowed to make another call."""
+        with self.lock:
+            if self.interval > 0:
+                elapsed = time.time() - self.last_call
+                sleep_time = self.interval - elapsed
+                if sleep_time > 0:
+                    time.sleep(sleep_time)
+            self.last_call = time.time()
 
 
-def _extract_json_array(html: str, start_pos: int) -> Optional[str]:
-    depth = 0
-    in_string = False
-    escape = False
+returngo_limiter = RateLimiter(RG_RPS)
 
-    for i in range(start_pos, len(html)):
-        char = html[i]
-
-        if in_string:
-            if escape:
-                escape = False
-            elif char == "\\":
-                escape = True
-            elif char == '"':
-                in_string = False
-            continue
-
-        if char == '"':
-            in_string = True
-        elif char == "[":
-            depth += 1
-        elif char == "]":
-            depth -= 1
-            if depth == 0:
-                return html[start_pos : i + 1]
-
-        if depth < 0:
-            return None
-
-    return None
-
-
-def check_courier_status_web_scraping(tracking_number: str) -> str:
-    if not tracking_number:
-        logger.debug("check_courier_status_web_scraping: No tracking number provided")
-        return "No tracking number"
-
-    try:
-        url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={tracking_number}"
-        logger.debug("Fetching courier status for %s from %s", tracking_number, url)
-        session = get_parcel_session()
-        res = session.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-
-        if res.status_code == 404:
-            logger.warning("Tracking not found for %s (404)", tracking_number)
-            return "Tracking not found (404)"
-        if res.status_code in (401, 403):
-            return "Tracking blocked/unauthorised (401/403)"
-        if res.status_code == 429:
-            return "Tracking rate limited (429)"
-        if 500 <= res.status_code <= 599:
-            return "Tracking service error (5xx)"
-        if res.status_code != 200:
-            return f"Tracking error ({res.status_code})"
-
-        html = res.text
-
-        def format_event_date(date_str: str) -> str:
-            if not date_str:
-                return ""
-            try:
-                dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-                return dt.strftime("%Y-%m-%d %H:%M")
-            except (ValueError, TypeError):
-                return str(date_str)[:16]
-
-        def format_event(event: dict) -> str:
-            status = (
-                event.get("status")
-                or event.get("description")
-                or event.get("event")
-                or event.get("statusDescription")
-                or "Unknown"
-            )
-            date_str = (
-                event.get("date")
-                or event.get("eventDate")
-                or event.get("timestamp")
-                or event.get("datetime")
-                or ""
-            )
-            formatted_date = format_event_date(date_str)
-            return f"{status}\t{formatted_date}" if formatted_date else status
-
-        def extract_events(data: dict) -> Optional[list]:
-            paths = [
-                ["shipment", "events"],
-                ["shipment", "checkpoints"],
-                ["tracking", "events"],
-                ["tracking", "checkpoints"],
-                ["data", "events"],
-                ["data", "checkpoints"],
-                ["events"],
-                ["checkpoints"],
-            ]
-
-            for path in paths:
-                obj = data
-                for key in path:
-                    obj = obj.get(key) if isinstance(obj, dict) else None
-                    if obj is None:
-                        break
-                if isinstance(obj, list) and obj:
-                    return obj
-            return None
-
-        var_pattern = re.compile(
-            r"(?:window\.__INITIAL_STATE__|(?:var|let|const)\s+(?:trackingData|shipmentData|initialData))\s*=\s*(\{)",
-            re.IGNORECASE,
-        )
-
-        for match in var_pattern.finditer(html):
-            json_start = match.start(1)
-            json_str = _extract_json_object(html, json_start)
-            if not json_str:
-                continue
-            try:
-                data = json.loads(json_str)
-                events = extract_events(data)
-                if events:
-                    return format_event(events[-1])
-            except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
-                continue
-
-        array_pattern = re.compile(r'"(?:events|checkpoints)"\s*:\s*(\[)', re.IGNORECASE)
-        for match in array_pattern.finditer(html):
-            array_start = match.start(1)
-            array_str = _extract_json_array(html, array_start)
-            if not array_str:
-                continue
-            try:
-                events = json.loads(array_str)
-                if isinstance(events, list) and events:
-                    return format_event(events[-1])
-            except (json.JSONDecodeError, TypeError, ValueError):
-                continue
-
-        clean_html = re.sub(r"<(script|style).*?</\1>", "", html, flags=re.DOTALL | re.IGNORECASE)
-        rows = re.findall(r"<tr[^>]*>.*?</tr>", clean_html, flags=re.IGNORECASE | re.DOTALL)
-        if not rows:
-            return "No tracking events found"
-
-        def clean_text(value: str) -> str:
-            text = re.sub(r"<[^>]+>", " ", value)
-            return re.sub(r"\s+", " ", text).strip()
-
-        for row_html in rows:
-            cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row_html, flags=re.IGNORECASE | re.DOTALL)
-            cleaned_cells = [clean_text(c) for c in cells if clean_text(c)]
-            if len(cleaned_cells) >= 2 and re.search(r"\d", cleaned_cells[0]):
-                logger.info("Found tracking status for %s: %s", tracking_number, cleaned_cells[0])
-                return "\t".join(cleaned_cells[:2])
-
-        for row_html in rows:
-            cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row_html, flags=re.IGNORECASE | re.DOTALL)
-            cleaned_cells = [clean_text(c) for c in cells if clean_text(c)]
-            if cleaned_cells:
-                return "\t".join(cleaned_cells[:2]) if len(cleaned_cells) >= 2 else cleaned_cells[0]
-
-        status_keywords = ["collected", "delivered", "transit", "delayed", "exception", "returned"]
-        date_pattern = re.compile(r"\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4}")
-        for keyword in status_keywords:
-            match = re.search(rf"({keyword}[^<>]*?({date_pattern.pattern})?)", clean_html, re.IGNORECASE)
-            if match:
-                logger.info("Fallback status extraction for %s: %s", tracking_number, match.group(1))
-                return match.group(1).strip()
-
-        logger.warning("No tracking events found for %s in HTML response", tracking_number)
-        return "No tracking events found"
-
-    except requests.Timeout:
-        logger.warning("Timeout checking tracking for %s", tracking_number)
-        return "Tracking check timed out"
-    except requests.ConnectionError as exc:
-        logger.error("Connection error for %s: %s", tracking_number, exc)
-        return "Tracking service unavailable"
-    except requests.RequestException as exc:
-        logger.error("Request failed for %s: %s", tracking_number, exc, exc_info=True)
-        return "Tracking request failed (ERR_REQ)"
-    except json.JSONDecodeError as exc:
-        logger.error("Invalid JSON from ParcelNinja for %s: %s", tracking_number, exc)
-        return "Tracking data invalid (ERR_JSON)"
-    except Exception:
-        logger.exception("Unexpected tracking error for %s", tracking_number)
-        return "Tracking check failed (ERR_UNKNOWN)"
-
-
-@st.cache_data(ttl=COURIER_REFRESH_HOURS * 3600, show_spinner=False)
-def check_courier_status(tracking_number: str) -> str:
-    if not tracking_number:
-        return "No tracking number"
-    return check_courier_status_web_scraping(tracking_number)
 
 
 # ==========================================
-# 5. RETURNGO FETCHING
+# 5. RETURNGO API CALLS
 # ==========================================
-def fetch_rma_list(statuses, since_dt: Optional[datetime]) -> Tuple[list, bool, Optional[str]]:
-    all_summaries = []
+def fetch_returngo_rmas(
+    api_key: str,
+    store_url: str,
+    status: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    max_pages: int = 99999,
+) -> List[dict]:
+    """
+    Fetches RMA pages from ReturnGO API using the correct endpoint structure.
+    """
+    all_rmas = []
+    session = get_requests_session()
+    page = 1
     cursor = None
-    status_param = ",".join(statuses)
-    had_success = False
-    last_error = None
 
-    updated_filter = ""
-    if since_dt is not None:
-        since_dt = since_dt - timedelta(minutes=SYNC_OVERLAP_MINUTES)
-        updated_filter = f"&rma_updated_at=gte:{_iso_utc(since_dt)}"
+    while page <= max_pages:
+        returngo_limiter.wait_if_needed()
+        
+        # Build params according to API spec
+        params = {
+            "pagesize": "100"
+        }
+        
+        if cursor:
+            params["cursor"] = cursor
+        
+        if status:
+            params["status"] = status
+            
+        if start_date:
+            params["rma_created_at"] = f"gte:{start_date}"
+            
+        if end_date:
+            params["rma_updated_at"] = f"lte:{end_date}"
 
-    while True:
-        base_url = f"{api_url('/rmas')}?pagesize=500&status={status_param}{updated_filter}"
-        url = f"{base_url}&cursor={cursor}" if cursor else base_url
-
-        res = rg_request("GET", url, timeout=20)
-        if res is None:
-            last_error = "No response from ReturnGO"
-            break
-        if res.status_code != 200:
-            err_text = (res.text or "").strip()
-            if len(err_text) > 200:
-                err_text = f"{err_text[:200]}..."
-            last_error = f"{res.status_code}: {err_text}" if err_text else str(res.status_code)
-            break
-
-        had_success = True
         try:
-            data = res.json() if res.content else {}
-        except ValueError:
-            last_error = "Invalid JSON response from ReturnGO"
+            start_time = time.time()
+            resp = session.get(
+                "https://api.returngo.ai/rmas",
+                headers={
+                    "x-api-key": api_key,
+                    "x-shop-name": store_url,
+                    "Content-Type": "application/json",
+                },
+                params=params,
+                timeout=60,
+            )
+            api_time = time.time() - start_time
+            update_performance_metrics(api_time)
+            
+            update_rate_limit_info(resp.headers)
+
+            if resp.status_code == 429:
+                logger.warning(f"Rate limit hit on page {page}. Sleeping 60s.")
+                RATE_LIMIT_HIT.set()
+                time.sleep(60)
+                RATE_LIMIT_HIT.clear()
+                continue
+
+            resp.raise_for_status()
+            data = resp.json()
+            rmas = data.get("rmas", [])
+            
+            if not rmas:
+                logger.info(f"No more RMAs on page {page}. Ending fetch.")
+                break
+
+            all_rmas.extend(rmas)
+            logger.info(f"Page {page}: fetched {len(rmas)} RMAs (total so far: {len(all_rmas)})")
+            
+            # Check for cursor to continue pagination
+            cursor = data.get("next_cursor")
+            if not cursor:
+                break
+                
+            page += 1
+
+        except requests.exceptions.HTTPError as http_err:
+            logger.error(f"HTTP error on page {page}: {http_err}", exc_info=True)
             break
-        rmas = data.get("rmas", []) or []
-        if not rmas:
+        except Exception as e:
+            logger.error(f"Error fetching page {page}: {e}", exc_info=True)
             break
 
-        all_summaries.extend(rmas)
-        cursor = data.get("next_cursor")
-        if not cursor:
-            break
-
-    return all_summaries, had_success, last_error
+    logger.info(f"Fetch completed. Total RMAs retrieved: {len(all_rmas)}")
+    return all_rmas
 
 
-def should_refresh_detail(rma_id: str) -> bool:
-    cached = get_rma(rma_id)
-    if not cached:
-        return True
-    _, last_fetched_iso = cached
-    if not last_fetched_iso:
-        return True
-    try:
-        last_dt = datetime.fromisoformat(last_fetched_iso)
-    except (ValueError, TypeError):
-        return True
-    if last_dt.tzinfo is None:
-        last_dt = last_dt.replace(tzinfo=timezone.utc)
-    return (_now_utc() - last_dt) > timedelta(hours=CACHE_EXPIRY_HOURS)
-
-
-@st.cache_data(ttl=COURIER_REFRESH_HOURS * 3600, show_spinner=False)
-def should_refresh_courier(rma_payload: dict) -> bool:
-    cached_checked = rma_payload.get("_local_courier_checked")
-    if not cached_checked:
-        return True
-    try:
-        last_chk = datetime.fromisoformat(cached_checked)
-        if last_chk.tzinfo is None:
-            last_chk = last_chk.replace(tzinfo=timezone.utc)
-        return (_now_utc() - last_chk) > timedelta(hours=COURIER_REFRESH_HOURS)
-    except (ValueError, TypeError):
-        return True
-
-
-def maybe_refresh_courier(rma_payload: dict) -> Tuple[Optional[str], Optional[str]]:
-    shipments = rma_payload.get("shipments", []) or []
-    track_no = None
-    for s in shipments:
-        if s.get("trackingNumber"):
-            track_no = s.get("trackingNumber")
-            break
-    if not track_no:
-        return "No tracking number", None
-
-    cached_status = rma_payload.get("_local_courier_status")
-    cached_checked = rma_payload.get("_local_courier_checked")
-    
-    status = check_courier_status(track_no)
-    
-    if status != cached_status or cached_checked is None:
-        checked_iso = _iso_utc(_now_utc())
-    else:
-        checked_iso = cached_checked
-    return status, checked_iso
-
-
-def fetch_rma_detail(rma_id: str, *, force: bool = False):
-    cached = get_rma(rma_id)
-    if (not force) and cached and not should_refresh_detail(rma_id):
-        return cached[0]
-
-    url = api_url(f"/rma/{rma_id}")
-    res: Optional[requests.Response] = rg_request("GET", url, timeout=20)
-    if res is None:
-        logger.error("Failed to fetch RMA detail for %s after retries.", rma_id)
-        return cached[0] if cached else None
-    if res.status_code != 200:
-        logger.error("Failed to fetch RMA detail for %s: Status %s, Response: %s", rma_id, res.status_code, res.text)
-        return cached[0] if cached else None
-
-    data = res.json() if res.content else {}
-    summary = data.get("rmaSummary", {}) or {}
-
-    if cached:
-        data["_local_courier_status"] = cached[0].get("_local_courier_status")
-        data["_local_courier_checked"] = cached[0].get("_local_courier_checked")
-        data["_local_received_first_seen"] = cached[0].get("_local_received_first_seen")
-
-    courier_status, courier_checked = maybe_refresh_courier(data)
+def get_rma_by_id(api_key: str, store_url: str, rma_id: str) -> Optional[dict]:
+    """Fetches a single RMA by ID from ReturnGO."""
+    returngo_limiter.wait_if_needed()
+    session = get_requests_session()
     
     try:
-        upsert_rma(
-            rma_id=str(rma_id),
-            status=summary.get("status", "Unknown"),
-            created_at=summary.get("createdAt") or data.get("createdAt") or "",
-            payload=data,
-            courier_status=courier_status,
-            courier_checked_iso=courier_checked,
+        start_time = time.time()
+        resp = session.get(
+            f"https://api.returngo.ai/rma/{rma_id}",
+            headers={
+                "x-api-key": api_key,
+                "x-shop-name": store_url,
+                "Content-Type": "application/json",
+            },
+            timeout=60,
         )
-        fresh = get_rma(str(rma_id))
-        if fresh:
-            data["_local_received_first_seen"] = fresh[0].get("_local_received_first_seen")
-        data["_local_courier_status"] = courier_status
-        data["_local_courier_checked"] = courier_checked
+        api_time = time.time() - start_time
+        update_performance_metrics(api_time)
+        
+        update_rate_limit_info(resp.headers)
+        resp.raise_for_status()
+        data = resp.json()
         return data
     except Exception as e:
-        logger.error("Error upserting RMA %s to DB: %s", rma_id, e)
-        return cached[0] if cached else None
-
-
-def get_incremental_since(statuses, full: bool) -> Optional[datetime]:
-    if full:
+        logger.error(f"Error fetching RMA {rma_id}: {e}", exc_info=True)
         return None
-    stamps = [get_last_sync(s) for s in statuses]
-    stamps = [d for d in stamps if d]
-    return min(stamps) if stamps else None
 
 
-def perform_sync(statuses=None, *, full=False, rerun: bool = True):
-    if st.session_state.get("disconnected"):
-        append_ops_log("System is disconnected. Login again to resume sync.", level="warning")
-        return
-    
-    sync_start = time.time()
-    failed_fetches = 0
-    successful_fetches = 0
-    append_ops_log("⏳ Connecting to ReturnGO...")
-
-    if statuses is None:
-        statuses = ACTIVE_STATUSES
-
-    since_dt = get_incremental_since(statuses, full)
-
-    append_ops_log("Calling fetch_rma_list...")
-    summaries, ok, err = fetch_rma_list(statuses, since_dt)
-    append_ops_log(f"fetch_rma_list returned. ok={ok}, error='{err}'")
-    if not ok:
-        msg = f"ReturnGO sync failed: {err}" if err else "ReturnGO sync failed."
-        append_ops_log(msg, level="error")
-        return
-    append_ops_log(f"Fetched {len(summaries)} RMAs.")
-
-    api_ids = {s.get("rmaId") for s in summaries if s.get("rmaId")}
-
-    if set(statuses) == set(ACTIVE_STATUSES) and not full and since_dt is not None:
-        local_active_ids = set()
-        for stt in ACTIVE_STATUSES:
-            local_active_ids |= get_local_ids_for_status(stt)
-        stale = local_active_ids - api_ids
-        logger.info("Removing %s stale RMAs no longer in active statuses", len(stale))
-        delete_rmas(stale)
-    elif full:
-        if engine is None:
-            return
-        with engine.connect() as connection:
-            query = text("SELECT rma_id FROM rmas WHERE store_url=:store_url")
-            result = connection.execute(query, {"store_url": STORE_URL})
-            all_local_ids = {r[0] for r in result.fetchall()}
-        stale_full = all_local_ids - api_ids
-        if stale_full:
-            logger.info("Full sync: removing %s RMAs not in API response", len(stale_full))
-            delete_rmas(stale_full)
-
-    if since_dt is not None:
-        to_fetch = list(api_ids)
-        force = True
-    else:
-        to_fetch = [rid for rid in api_ids if should_refresh_detail(rid)]
-        force = False
-
-    total = len(to_fetch)
-    append_ops_log(f"⏳ Syncing {total} records...")
-
-    if total > 0:
-        append_ops_log(f"Starting to fetch details for {total} RMAs one by one...")
-
-        for i, rid in enumerate(to_fetch):
-            done = i + 1
-            if done == 1 or done % 5 == 0 or done == total:
-                append_ops_log(f"[{done}/{total}] Fetching detail for RMA: {rid}")
-
-            result = fetch_rma_detail(rid, force=force)
-
-            if result is not None:
-                successful_fetches += 1
-            else:
-                failed_fetches += 1
-
-        append_ops_log("Finished fetching all details.")
-
-    now = _now_utc()
-    scope = ",".join(statuses)
-    set_last_sync(scope, now)
-    for s in statuses:
-        set_last_sync(s, now)
-
-    sync_duration = time.time() - sync_start
-    if "performance_metrics" in st.session_state:
-        st.session_state.performance_metrics.last_sync_duration = sync_duration
-        # Calculate average response time
-        if st.session_state.performance_metrics.api_call_times:
-            st.session_state.performance_metrics.avg_response_time = (
-                sum(st.session_state.performance_metrics.api_call_times) 
-                / len(st.session_state.performance_metrics.api_call_times)
-            )
-
-    if failed_fetches == 0:
-        append_ops_log(f"✅ Sync Complete! {successful_fetches} RMAs updated in {sync_duration:.1f}s.")
-    else:
-        append_ops_log(
-            f"⚠️ Sync Complete with {successful_fetches} RMAs updated and {failed_fetches} failed in {sync_duration:.1f}s."
+def post_rma_comment(api_key: str, store_url: str, rma_id: str, comment_text: str) -> bool:
+    """Posts a comment to a specific RMA. Returns True if successful."""
+    returngo_limiter.wait_if_needed()
+    session = get_requests_session()
+    payload = {"comment": comment_text}
+    try:
+        start_time = time.time()
+        resp = session.post(
+            f"https://api.returngo.ai/rma/{rma_id}/comment",
+            headers={
+                "x-api-key": api_key,
+                "x-shop-name": store_url,
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=60,
         )
-    st.session_state["show_toast"] = True
-    try:
-        load_open_rmas.clear()
-    except Exception:
-        append_ops_log("Failed to clear open-RMA cache", level="error")
-    if rerun:
-        st.rerun()
-
-
-def force_refresh_rma_ids(rma_ids, scope_label: str):
-    if st.session_state.get("disconnected"):
-        append_ops_log("System is disconnected. Login again to refresh data.", level="warning")
-        return
-    ids = [str(i) for i in set(rma_ids) if i]
-    if not ids:
-        set_last_sync(scope_label, _now_utc())
-        st.session_state["show_toast"] = True
-        st.rerun()
-        return
-
-    append_ops_log(f"⏳ Refreshing {len(ids)} records...")
-
-    total = len(ids)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-        futures = [ex.submit(fetch_rma_detail, rid, force=True) for rid in ids]
-        done = 0
-        for _ in concurrent.futures.as_completed(futures):
-            done += 1
-            if done == 1 or done % 10 == 0 or done == total:
-                append_ops_log(f"Refreshing progress: {done}/{total}")
-
-    set_last_sync(scope_label, _now_utc())
-    st.session_state.cache_version = st.session_state.get("cache_version", 0) + 1
-    st.session_state["show_toast"] = True
-    append_ops_log("✅ Refresh Complete!")
-    try:
-        load_open_rmas.clear()
+        api_time = time.time() - start_time
+        update_performance_metrics(api_time)
+        
+        update_rate_limit_info(resp.headers)
+        resp.raise_for_status()
+        logger.info(f"Posted comment to RMA {rma_id}.")
+        return True
     except Exception as e:
-        append_ops_log(f"Failed to clear open-RMA cache: {e}", level="error")
-    st.rerun()
+        logger.error(f"Failed to post comment to RMA {rma_id}: {e}", exc_info=True)
+        return False
 
-# ==========================================
-# 6. MUTATIONS
-# ==========================================
-def push_tracking_update(rma_id, shipment_id, tracking_number):
-    headers = {**rg_headers(), "Content-Type": "application/json"}
+def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, store_url: str) -> Tuple[bool, str]:
+    """Update tracking number for a shipment."""
+    url = api_url(f"/shipment/{shipment_id}")
+    headers = {
+        "x-api-key": MY_API_KEY, "X-API-KEY": MY_API_KEY,
+        "x-shop-name": store_url, "Content-Type": "application/json"
+    }
     payload = {
-        "status": "LabelCreated",
-        "carrierName": "CourierGuy",
+        "status": "LabelCreated", "carrierName": "CourierGuy",
         "trackingNumber": tracking_number,
         "trackingURL": f"https://optimise.parcelninja.com/shipment/track?WaybillNo={tracking_number}",
-        "labelURL": "https://sellerportal.dpworld.com/api/file-download?link=null",
     }
-
     try:
-        res: Optional[requests.Response] = rg_request("PUT", api_url(f"/shipment/{shipment_id}"), headers=headers, timeout=15, json_body=payload)
-        if res is not None and res.status_code == 200:
-            fetch_rma_detail(rma_id, force=True)
+        res = requests.put(url, headers=headers, json=payload, timeout=15)
+        if res.status_code in [200, 201]:
             return True, "Success"
-        if res is None:
-            return False, "API Error: No response"
         return False, f"API Error {res.status_code}: {res.text}"
     except Exception as e:
         return False, str(e)
 
-
-def push_comment_update(rma_id, comment_text):
-    headers = {**rg_headers(), "Content-Type": "application/json"}
-    payload = {"htmlText": comment_text}
-
+# ==========================================
+# 6. DATA FETCHING AND CACHING
+# ==========================================
+def scrape_parcel_ninja_status(tracking_number: str) -> str:
+    """
+    Scrapes the Parcel Ninja/Optimise website to get the latest tracking status.
+    Returns the exact status line with the pipe format: "Day, DD Mon HH:MM | Status" or "N/A" if not found
+    """
+    if not tracking_number:
+        logger.debug("scrape_parcel_ninja_status: No tracking number provided")
+        return "No tracking number"
+    
+    # Clean the tracking number - remove any update indicator
+    clean_tracking = tracking_number.replace(" ↻", "").strip()
+    
+    url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={clean_tracking}"
+    
     try:
-        res: Optional[requests.Response] = rg_request("POST", api_url(RMA_COMMENT_PATH.format(rma_id=rma_id)), headers=headers, timeout=15, json_body=payload)
-        if res is not None and res.status_code in (200, 201):
-            fetch_rma_detail(rma_id, force=True)
-            return True, "Success"
-        if res is None:
-            return False, "API Error: No response"
-        return False, f"API Error {res.status_code}: {res.text}"
+        logger.info(f"Scraping Parcel Ninja status from: {url}")
+        session = requests.Session() # Use a simple session to avoid retry logic for scraping
+        response = session.get(
+            url, 
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.5",
+                "Accept-Encoding": "gzip, deflate",
+                "DNT": "1",
+                "Connection": "keep-alive",
+                "Upgrade-Insecure-Requests": "1"
+            },
+            timeout=10 # Reduced timeout for faster failure
+        )
+        
+        if response.status_code == 404:
+            logger.warning(f"Tracking not found for {clean_tracking} (404)")
+            return "Tracking not found (404)"
+        if response.status_code in (401, 403):
+            logger.warning(f"Tracking blocked for {clean_tracking} ({response.status_code})")
+            return f"Scraping blocked ({response.status_code})"
+        if response.status_code == 429:
+            logger.warning(f"Rate limited for {clean_tracking}")
+            return "Scraping rate limited"
+        if 500 <= response.status_code <= 599:
+            logger.warning(f"Service error for {clean_tracking} ({response.status_code})")
+            return f"Scraping service error ({response.status_code})"
+        
+        response.raise_for_status()
+        html_content = response.text
+        
+        # Debug: Save HTML for analysis
+        # logger.debug(f"HTML content length: {len(html_content)}") # This can be noisy
+
+        # Enhanced pattern to find the status, even with surrounding HTML
+        patterns = [
+            # It looks for the date/time, then a tab, then captures the status text before the next tag or newline.
+            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(?:<[^>]+>)*\s*([^<]+)', re.MULTILINE),
+            re.compile(r'((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+?)(?=\n|$)', re.MULTILINE)
+        ]
+        
+        matches = []
+        for i, pattern in enumerate(patterns):
+            found = pattern.findall(html_content)
+            if found:
+                # logger.info(f"Pattern {i+1} found {len(found)} matches") # Can be noisy
+                # Filter out empty matches and clean them
+                for match in found:
+                    if len(match) == 2:
+                        date_part = match[0].strip()
+                        status_part = match[1].strip()
+                        # Clean HTML entities and extra whitespace
+                        status_part = html.unescape(status_part)
+                        status_part = re.sub(r'\s+', ' ', status_part)
+                        if date_part and status_part:
+                            matches.append((date_part, status_part))
+                if matches:
+                    break
+        
+        if matches:
+            # First match should be the most recent event
+            date_part, status_part = matches[0]
+
+            # Clean up the status part by removing any lingering HTML tags and extra whitespace
+            clean_status = re.sub('<[^<]+?>', '', status_part).strip()
+
+            latest_event = f"{date_part} | {clean_status}"
+            logger.info(f"Latest tracking event for {clean_tracking}: {latest_event}")
+            return latest_event
+        
+        # Fallback: Try to find any status-like text
+        status_patterns = [
+            r'Courier\s+Cancelled',
+            r'Delivered',
+            r'In\s+Transit',
+            r'Out\s+for\s+Delivery',
+            r'Submitted\s+to\s+Courier',
+            r'Collected',
+        ]
+        
+        for pattern in status_patterns:
+            status_match = re.search(pattern, html_content, re.IGNORECASE)
+            if status_match:
+                status = status_match.group(0)
+                logger.info(f"Found status pattern for {clean_tracking}: {status}")
+                return status
+        
+        logger.warning(f"No valid tracking events found for {clean_tracking}")
+        return "Status not found on page"
+        
+    except requests.exceptions.RequestException as e:
+        logger.warning(f"Request failed for Parcel Ninja tracking {clean_tracking}: {e}")
+        return "Scraping request failed"
     except Exception as e:
-        return False, str(e)
+        logger.error(f"Unexpected error scraping Parcel Ninja for {clean_tracking}: {e}", exc_info=True)
+        return "Scraping check failed (UNKNOWN)"
 
 
-# ==========================================
-# 7. Helpers
-# ==========================================
-def get_event_date_iso(rma_payload: dict, event_name: str) -> str:
-    summary = rma_payload.get("rmaSummary", {}) or {}
-    for e in (summary.get("events") or []):
-        if e.get("eventName") == event_name and e.get("eventDate"):
-            return str(e["eventDate"])
-    return ""
-
-
-def get_received_date_iso(rma_payload: dict) -> str:
-    for name in ("SHIPMENT_RECEIVED", "RMA_RECEIVED", "RMA_STATUS_RECEIVED"):
-        dt = get_event_date_iso(rma_payload, name)
-        if dt:
-            return dt
-
-    for c in (rma_payload.get("comments") or []):
-        txt = (c.get("htmlText", "") or "").lower()
-        if "shipment" in txt and "received" in txt and c.get("datetime"):
-            return str(c.get("datetime"))
-
-    return str(rma_payload.get("_local_received_first_seen") or "")
-
-
-def pretty_resolution(rt: Optional[str]) -> str:
-    if not rt:
-        return ""
-    out = re.sub(r"([a-z])([A-Z])", r"\1 \2", rt).strip()
-    return out.replace("To ", "to ")
-
-
-def get_resolution_type(rma_payload: dict) -> str:
-    items = (
-        rma_payload.get("items")
-        or (rma_payload.get("rmaSummary", {}) or {}).get("items")
-        or []
-    )
-    types = {i.get("resolutionType") for i in items if isinstance(i, dict) and i.get("resolutionType")}
-    if len(types) > 1:
-        return "Mix"
-    if len(types) == 1:
-        return pretty_resolution(next(iter(types)))
-    return ""
-
-
-def is_resolution_actioned(rma_payload: dict, comment_texts: Optional[list] = None) -> bool:
-    for t in (rma_payload.get("transactions") or []):
-        if (t.get("status") or "").lower() == "success":
-            return True
-    ex_orders = rma_payload.get("exchangeOrders") or []
-    if isinstance(ex_orders, list) and len(ex_orders) > 0:
-        return True
-    if comment_texts is None:
-        comment_texts = [(c.get("htmlText", "") or "").lower() for c in (rma_payload.get("comments") or [])]
-    for txt in comment_texts:
-        if "transaction id" in txt and ("refund" in txt or "credited" in txt):
-            return True
-        if "exchange order" in txt and "released" in txt:
-            return True
-        if "total refund amount" in txt:
-            return True
-    return False
-
-
-def resolution_actioned_label(rma_payload: dict) -> str:
-    for t in (rma_payload.get("transactions") or []):
-        if (t.get("status") or "").lower() == "success":
-            typ = (t.get("type") or "").strip()
-            return pretty_resolution(typ) if typ else "Yes"
-    ex_orders = rma_payload.get("exchangeOrders") or []
-    if isinstance(ex_orders, list) and len(ex_orders) > 0:
-        return "Exchange released"
-    return "No"
-
-
-def tracking_update_comment(old_tracking: Optional[str], new_tracking: Optional[str]) -> str:
-    old_value = old_tracking.strip() if old_tracking else "None"
-    new_value = new_tracking.strip() if new_tracking else "None"
-    return f"Updated Shipment tracking number from {old_value} to {new_value}."
-
-
-def has_tracking_update_comment(comment_texts: list[str]) -> bool:
-    pattern = re.compile(r"updated shipment", re.IGNORECASE)
-    for text in comment_texts:
-        if pattern.search(text):
-            return True
-    return False
-
-
-def failure_flags(
-    comment_texts: list[str],
-    *,
-    status: str,
-    approved_iso: str,
-    has_tracking: bool,
-) -> tuple[bool, bool, bool, str]:
-    joined = " ".join(comment_texts).lower()
-    has_refund_failure = "refund failed" in joined
-    has_upload_failed = "missing required media" in joined
-    has_shipment_failure = False
-
-    if status == "Approved" and not has_tracking and approved_iso:
-        try:
-            approved_dt = datetime.fromisoformat(approved_iso)
-            if approved_dt.tzinfo is None:
-                approved_dt = approved_dt.replace(tzinfo=timezone.utc)
-            if (_now_utc() - approved_dt) >= timedelta(hours=1):
-                has_shipment_failure = True
-        except ValueError:
-            pass
-
-    labels = []
-    if has_refund_failure:
-        labels.append("refund_failure")
-    if has_upload_failed:
-        labels.append("upload_failed")
-    if has_shipment_failure:
-        labels.append("shipment_failure")
-    return has_refund_failure, has_upload_failed, has_shipment_failure, ", ".join(labels)
-
-
-def parse_yyyy_mm_dd(s: str) -> Optional[datetime]:
-    try:
-        if not s or s == "N/A":
-            return None
-        return datetime.fromisoformat(s[:10])
-    except Exception:
+def get_shipment_status(rma_data: dict) -> Optional[str]:
+    """
+    Gets the shipment status by scraping the appropriate courier website.
+    Always uses the Parcel Ninja Optimise URL for scraping, regardless of tracking URL.
+    The Courier Guy portal URL is kept for display purposes only.
+    """
+    shipments = safe_get(rma_data, "shipments", [])
+    if not shipments:
+        logger.debug("get_shipment_status: No shipments array in RMA data.")
+    if not shipments or not isinstance(shipments, list):
+        logger.debug("get_shipment_status: No valid shipments array in RMA data.")
         return None
 
+    tracking_number = safe_get(shipments, "0.trackingNumber")
+    logger.debug(f"get_shipment_status: tracking_number={tracking_number}")
+    # Correctly access the tracking number from the first shipment
+    tracking_number = safe_get(shipments[0], "trackingNumber") if len(shipments) > 0 else None
+    logger.debug(f"get_shipment_status: extracted tracking_number='{tracking_number}'")
 
-def days_since(dt_str: str, today: Optional[date] = None) -> str:
-    d = parse_yyyy_mm_dd(dt_str)
-    if not d:
-        return "N/A"
-    if today is None:
-        today = datetime.now().date()
-    return str((today - d.date()).days)
+    if not tracking_number:
+        logger.debug("get_shipment_status: No tracking number found in shipments.")
+        return None
 
-
-def format_api_limit_display() -> Tuple[str, str]:
-    with RATE_LIMIT_LOCK:
-        remaining = RATE_LIMIT_INFO.get("remaining")
-        limit = RATE_LIMIT_INFO.get("limit")
-        reset = RATE_LIMIT_INFO.get("reset")
-        updated_at = RATE_LIMIT_INFO.get("updated_at")
-
-    if remaining is None and limit is None:
-        main = "API Limit: --"
-    elif remaining is not None and limit is not None:
-        main = f"API Left: {remaining}/{limit}"
-    else:
-        main = f"API Left: {remaining}" if remaining is not None else f"API Limit: {limit}"
-
-    sub = "Updated: --"
-    if isinstance(reset, int):
-        try:
-            reset_dt = datetime.fromtimestamp(reset, tz=timezone.utc).astimezone()
-            sub = f"Resets: {reset_dt.strftime('%H:%M')}"
-        except (ValueError, TypeError, OSError):
-            sub = f"Reset: {reset}"
-    elif reset:
-        sub = f"Reset: {reset}"
-    elif updated_at and isinstance(updated_at, datetime):
-        sub = f"Updated: {updated_at.astimezone().strftime('%H:%M')}"
-
-    return main, sub
-
-
-def format_tracking_status_with_icon(status: str) -> str:
-    if not status:
-        return "❓ Unknown"
-
-    if status == "Unknown":
-        return "❓ Unknown"
-
-    if status == "No tracking number":
-        return "🚫 No tracking number"
-
-    status_lower = status.lower()
-    if "return" in status_lower and "sender" in status_lower:
-        return f"↩️ {status}"
-
-    status_patterns = [
-        ("🛑", ["cancel", "failed", "exception", "rejected"]),
-        ("✅", ["delivered"]),
-        ("🚚", ["out for delivery", "out-for-delivery"]),
-        ("📬", ["collected", "picked"]),
-        ("📦", ["in transit", "transit", "on the way"]),
-    ]
-    for icon, keywords in status_patterns:
-        if any(keyword in status_lower for keyword in keywords):
-            return f"{icon} {status}"
-
-    return f"📍 {status}"
-
-
-def toggle_filter(name: str):
-    """Toggle filter selection in session state."""
-    # Ensure active_filters exists
-    if "active_filters" not in st.session_state:
-        st.session_state.active_filters = set()
+    # Always use Parcel Ninja Optimise URL for scraping
+    logger.info(f"Using Parcel Ninja scraper for tracking number: {tracking_number}")
+    scraped_status = scrape_parcel_ninja_status(tracking_number)
     
-    s: Set[str] = set(st.session_state.active_filters)
-    if name in s:
-        s.remove(name)
-        logger.info("Filter deselected: %s", name)
+    if scraped_status and scraped_status != "N/A":
+        logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
+        return scraped_status
     else:
-        s.add(name)
-        logger.info("Filter selected: %s", name)
-    st.session_state.active_filters = s
-    st.rerun()
+        logger.warning(f"Parcel Ninja scraper returned N/A for tracking {tracking_number}")
+        return "N/A"
+
+    # Always return the scraped status, even if it's "N/A" or an error message.
+    # The enrichment function will handle how to display it.
+    logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
+    return scraped_status
+
+@st.cache_data(ttl=43200, show_spinner=False)
+def fetch_and_cache_data() -> pd.DataFrame:
+    """
+    Fetches all active RMAs from the ReturnGO API, enriches them with details
+    and courier statuses, and caches the resulting DataFrame for 12 hours.
+    This is the primary data source for the application.
+    """
+    if not MY_API_KEY:
+        st.error("Application error: 'RETURNGO_API_KEY' is not configured in secrets.")
+        return pd.DataFrame()
+
+    progress_bar = st.progress(0, text="Starting data sync...")
+
+    logger.info("Cache miss. Fetching all active RMAs from ReturnGo API...")
+    sync_start = time.time()
+    st.session_state.last_sync_time = datetime.now(timezone.utc)
+
+    # 1. Fetch RMA lists for all active statuses
+    all_rmas_list = []
+    for i, status_val in enumerate(ACTIVE_STATUSES):
+        # This progress bar will be shown only on a full cache miss
+        progress_text = f"Fetching RMAs with status: {status_val}..."
+        progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text)
+        logger.info(f"Fetching RMAs with status: {status_val}")
+        batch = fetch_returngo_rmas(
+            api_key=MY_API_KEY,
+            store_url=STORE_URL,
+            status=status_val,
+        )
+        all_rmas_list.extend(batch)
+
+    logger.info(f"Total RMAs fetched from lists: {len(all_rmas_list)}")
+    
+    def process_rma(rma_summary: dict) -> Optional[dict]:
+        """
+        Processes a single RMA summary, fetches full details, and enriches with courier status.
+        """
+        rma_id = rma_summary.get("rmaId")
+        if not rma_id:
+            return None
+
+        if not MY_API_KEY:
+            logger.warning(f"Skipping RMA {rma_id} due to missing API key.")
+            return None
+
+        # Fetch full RMA details
+        rma_detail = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+        if not rma_detail:
+            # Fallback to summary data if detail fetch fails
+            rma_detail = rma_summary
+
+        # Get tracking number
+        tracking_number = safe_get(rma_detail, "shipments.0.trackingNumber")
+        status = safe_get(rma_detail, "rmaSummary.status") or rma_detail.get("status", "")
+        
+        # Get courier status for Approved or Received RMAs with tracking
+        courier_status = None
+        if status.lower() in ["approved", "received"]:
+            courier_status = get_shipment_status(rma_detail)
+        
+        if courier_status:
+            rma_detail['courier_status'] = courier_status
+        
+        # Structure the data for the DataFrame
+        return {
+            "rma_id": rma_id,
+            "store_url": safe_get(rma_detail, "rmaSummary.storeUrl") or rma_detail.get("storeUrl"),
+            "status": status,
+            "created_at": safe_parse_date_iso(rma_detail.get("createdAt")),
+            "json_data": rma_detail,
+            "courier_status": courier_status,
+        }
+
+    # 2. Concurrently process all RMAs
+    processed_results = []
+    total_rmas = len(all_rmas_list)
+    progress_bar.progress(0.5, text=f"Processing {total_rmas} RMA details...")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        future_to_rma = {executor.submit(process_rma, rma): rma for rma in all_rmas_list}
+        for i, future in enumerate(concurrent.futures.as_completed(future_to_rma)):
+            result = future.result()
+            if result:
+                processed_results.append(result)
+            if total_rmas > 0:
+                progress_bar.progress(0.5 + (i + 1) / total_rmas * 0.5, text=f"Processing details... ({i+1}/{total_rmas})")
+    
+    logger.info(f"Successfully processed details for {len(processed_results)} RMAs.")
+
+    progress_bar.progress(1.0, text="Sync complete!")
+
+    if not processed_results:
+        return pd.DataFrame()
+
+    # 3. Convert to DataFrame and return
+    df = pd.DataFrame(processed_results)
+    
+    # DEBUG: Check what's in the DataFrame
+    logger.debug(f"DataFrame columns: {df.columns.tolist()}")
+    if "courier_status" in df.columns:
+        logger.debug(f"courier_status column stats - Total: {len(df)}, Non-null: {df['courier_status'].notna().sum()}, Non-empty: {(df['courier_status'] != '').sum()}")
+        sample_values = df['courier_status'].head(5).tolist()
+        logger.debug(f"Sample courier_status values: {sample_values}")
+    
+    # Update sync duration
+    sync_duration = time.time() - sync_start
+    metrics = load_performance_metrics()
+    metrics.last_sync_duration = sync_duration
+    save_performance_metrics(metrics)
+    time.sleep(1)
+    
+    return df
+
+
+def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Takes a dataframe, re-scrapes courier status for relevant RMAs without clearing the cache,
+    and returns an updated dataframe. This function does NOT call the ReturnGo API.
+    """
+    if df.empty:
+        return df
+
+    df_to_update = df.copy()
+    
+    # Identify rows to scrape: Approved or Received status with a tracking number
+    mask = (df_to_update['status'].str.lower().isin(['approved', 'received'])) & \
+           (df_to_update['tracking_number'].notna()) & \
+           (df_to_update['tracking_number'] != '') & \
+           (df_to_update['tracking_number'] != '-')
+
+    rmas_to_scrape = df_to_update[mask]
+    
+    if rmas_to_scrape.empty:
+        append_ops_log("No applicable RMAs found to refresh courier status.")
+        return df_to_update
+
+    append_ops_log(f"Refreshing courier status for {len(rmas_to_scrape)} RMAs...")
+    progress_bar = st.progress(0, text=f"Starting refresh for {len(rmas_to_scrape)} RMAs...")
+
+    # Use a thread pool to scrape concurrently
+    def scrape_and_get_status(tracking_number):
+        # The scrape function already cleans the indicator, so we can pass it directly
+        return tracking_number, scrape_parcel_ninja_status(tracking_number)
+
+    # Get unique tracking numbers to avoid redundant scraping
+    tracking_numbers_to_scrape = rmas_to_scrape['tracking_number'].unique().tolist()
+    
+    new_statuses = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        future_to_tn = {executor.submit(scrape_and_get_status, tn): tn for tn in tracking_numbers_to_scrape}
+        
+        for i, future in enumerate(concurrent.futures.as_completed(future_to_tn)):
+            tn, status = future.result()
+            if status:
+                new_statuses[tn] = status
+            if len(tracking_numbers_to_scrape) > 0:
+                progress_bar.progress((i + 1) / len(tracking_numbers_to_scrape), text=f"Scraping... ({i+1}/{len(tracking_numbers_to_scrape)})")
+
+    # Update the dataframe. A map is more efficient than iterating rows.
+    df_to_update['courier_status'] = df_to_update['tracking_number'].map(new_statuses).fillna(df_to_update['courier_status'])
+
+    # Also update the json_data blob, as other functions might read from it.
+    def update_json_data(row):
+        if row['tracking_number'] in new_statuses and isinstance(row['json_data'], dict):
+            row['json_data']['courier_status'] = new_statuses[row['tracking_number']]
+        return row['json_data']
+    df_to_update['json_data'] = df_to_update.apply(update_json_data, axis=1)
+    
+    progress_bar.progress(1.0, text="Refresh complete!")
+    append_ops_log(f"Successfully refreshed status for {len(new_statuses)} unique tracking numbers.")
+    time.sleep(1) # Let user see the "complete" message
+    
+    return df_to_update
+
+# ==========================================
+# 7. DATA FRAME ENRICHMENT
+# 8. DATA FRAME ENRICHMENT
+# ==========================================
+def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Enriches the raw DB dataframe with derived columns and classifications.
+    """
+    if df.empty:
+        return df
+
+    df = df.copy()
+    
+    # DEBUG: Show info about courier_status column
+    if "courier_status" in df.columns:
+        non_null_count = df['courier_status'].notna().sum()
+        non_empty_count = (df['courier_status'] != '').sum()
+        logger.info(f"DataFrame has {len(df)} rows. courier_status column: {non_null_count} non-null, {non_empty_count} non-empty")
+        if non_null_count > 0:
+            sample_values = df['courier_status'].head(3).tolist()
+            logger.info(f"Sample courier_status values: {sample_values}")
+    else:
+        logger.error("courier_status column is missing from DataFrame!")
+
+    def get_comment_date(comments: list, text_to_find: str) -> Optional[datetime]:
+        if not comments:
+            return None
+        for comment in comments:
+            if text_to_find in comment.get("htmlText", ""):
+                return safe_parse_date_iso(comment.get("datetime"))
+        return None
+
+    # Extract order_name from multiple possible locations
+    def extract_order_name(json_data: dict) -> str:
+        # Try rmaSummary.order_name first
+        order_name = safe_get(json_data, "rmaSummary.order_name")
+        if order_name:
+            return order_name
+        # Try orderDetails.order_name
+        order_name = safe_get(json_data, "orderDetails.order_name")
+        if order_name:
+            return order_name
+        # Try top-level order_name (from list endpoint)
+        order_name = json_data.get("order_name")
+        if order_name:
+            return order_name
+        return "-"
+    
+    df["order_name"] = df["json_data"].apply(extract_order_name)
+    
+    # Use the new tracking number extraction with update indicator
+    df["tracking_number"] = df["json_data"].apply(get_tracking_number_with_indicator)
+    
+    # Add tracking was updated flag
+    df["tracking_was_updated"] = df["json_data"].apply(has_tracking_number_update)
+    
+    df["requested_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_CREATED"))
+    df["approved_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_APPROVED"))
+    df["received_date"] = df["json_data"].apply(get_received_date_from_events_or_comments)
+    
+    # Add credit date and days since credit
+    df["credit_date"] = df["json_data"].apply(get_credit_date)
+    df["days_since_credit"] = df["credit_date"].apply(
+        lambda x: compute_days_since(x) if x else None
+    )
+    
+    # Add last RMA update
+    df["last_rma_update"] = df["json_data"].apply(get_last_rma_update)
+    
+    def extract_resolution_types(json_data: dict) -> str:
+        res_types = get_resolution_types(json_data)
+        return ", ".join(res_types) if res_types else "-"
+    
+    df["resolution_type"] = df["json_data"].apply(extract_resolution_types)
+    
+    def is_resolution_actioned(json_data: dict) -> str:
+        """Checks for successful transactions or *released* exchange orders."""
+        # 1. Check for any successful transactions
+        transactions = safe_get(json_data, "transactions", [])
+        if any(str(t.get("status", "")).lower() in ["success", "completed", "succeeded"] for t in transactions):
+            return "Yes"
+
+        # 2. Check for released exchange orders (orderName does not start with '#')
+        exchange_orders = safe_get(json_data, "exchangeOrders", [])
+        if any(eo.get("orderName") and not str(eo.get("orderName")).startswith("#") for eo in exchange_orders):
+            return "Yes"
+            
+        return "No"
+
+    df["resolution_actioned"] = df["json_data"].apply(is_resolution_actioned)
+
+    df["days_since_requested"] = df["requested_date"].apply(compute_days_since)
+
+    def format_tracking_status_for_display(row):
+        """
+        Classifies the tracking status based on courier_status and RMA status.
+        Returns the full event string in format: "Day, DD Mon HH:MM | Status" or "N/A"
+        """
+        rma_status = str(row.get("status", "")).lower()
+        tracking_number = str(row.get("tracking_number", "")).strip()
+        # Correctly handle None vs. string 'None'
+        courier_status_val = row.get("courier_status")
+        courier_status = str(courier_status_val).strip() if courier_status_val is not None else ""
+
+        logger.debug(f"Classifying tracking for RMA with status '{rma_status}', tracking_number '{tracking_number}', and scraped courier_status '{courier_status}'")
+
+        if not tracking_number or tracking_number == "-":
+            logger.debug("Result: No tracking number.")
+            return "No tracking number"
+
+        # If a pre-scraped status exists (even an error or "N/A"), use it.
+        # An empty string means it hasn't been scraped yet.
+        if courier_status and courier_status != "None":
+            logger.debug(f"Result: Using scraped status '{courier_status}'.")
+            return courier_status
+
+        # If no valid pre-scraped status exists, return a default. Do NOT scrape here.
+        return "Status not scraped"
+
+    df["tracking_status"] = df.apply(format_tracking_status_for_display, axis=1)
+
+    df["DisplayTrack"] = df.apply(
+        lambda r: bool(r.get("tracking_number")) and r.get("status", "").lower() in ["approved", "received"],
+        axis=1
+    )
+
+    df["is_tracking_updated"] = df["json_data"].apply(has_tracking_update_comment)
+
+    df["is_cc"] = df["tracking_status"].str.lower().str.contains("cancelled", case=False, na=False)
+
+    def detect_failures(row):
+        failures = []
+        status = row.get("status", "")
+        tracking_status = row.get("tracking_status", "")
+        resolution_actioned = row.get("resolution_actioned", "")
+
+        if "cancelled" in tracking_status.lower():
+            failures.append("COURIER_CANCELLED")
+        
+        # A key failure: an approved/received RMA that is missing a tracking number
+        if status.lower() in ["approved", "received"] and not str(row.get("tracking_number", "")).strip():
+            failures.append("COURIER_CANCELLED")
+        if status.lower() == "received" and resolution_actioned.lower() != "yes":
+            failures.append("NO_RESOLUTION")
+
+        return ", ".join(failures) if failures else ""
+
+    df["failures"] = df.apply(detect_failures, axis=1)
+    
+    # New 'is_flagged' column
+    def check_for_flagged_comment(json_data: dict) -> bool:
+        comments = safe_get(json_data, "comments", [])
+        return any("flag" in str(c.get("htmlText", "")).lower() for c in comments)
+    df["is_flagged"] = df["json_data"].apply(check_for_flagged_comment)
+
+    # DEBUG: Show final tracking_status values
+    logger.info(f"Final tracking_status values sample: {df['tracking_status'].head(5).tolist()}")
+    logger.info(f"tracking_status value counts: {df['tracking_status'].value_counts().to_dict()}")
+
+    return df
+
+
+def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
+    """
+    Computes various counts from the enriched dataframe.
+    """
+    if df.empty:
+        return {}
+
+    counts_dict: Dict[str, int] = {}
+
+    # Total open
+    counts_dict["Total Open"] = len(df[df["status"].str.lower().isin(["pending", "approved", "received"])])
+
+    # Status-based
+    counts_dict["Pending"] = len(df[df["status"].str.lower() == "pending"])
+    counts_dict["Approved"] = len(df[df["status"].str.lower() == "approved"])
+    counts_dict["Received"] = len(df[df["status"].str.lower() == "received"])
+
+    # Tracking-based
+    counts_dict["In Transit"] = len(df[df["tracking_status"].str.lower().str.contains("routing delivery|out for delivery", na=False)])
+    counts_dict["Submitted"] = len(df[(df["status"].str.lower() == "approved") & (df["tracking_status"].str.lower().str.contains("submitted to courier", na=False))])
+    counts_dict["Delivered"] = len(df[(df["status"].str.lower() == "approved") & (df["tracking_status"].str.lower().str.contains("delivered", na=False))])
+    counts_dict["Courier Cancelled"] = len(df[df["is_cc"]])
+    counts_dict["No Tracking"] = len(df[
+        (df["status"].str.lower().isin(["approved", "received"])) &
+        ((df["tracking_number"] == "") | (df["tracking_number"] == "-"))
+    ])
+
+    # Resolution
+    counts_dict["Resolution Actioned"] = len(df[df["resolution_actioned"].str.lower() == "yes"])
+    counts_dict["No Resolution Actioned"] = len(df[
+        (df["status"].str.lower() == "received") & (df["resolution_actioned"].str.lower() != "yes")
+    ])
+
+    # Issues
+    counts_dict["Issues"] = counts_dict["No Tracking"] + counts_dict["Courier Cancelled"] + counts_dict.get("Flagged", 0)
+
+    # Flagged
+    counts_dict["Flagged"] = int(df["is_flagged"].sum())
+
+    return counts_dict
+
+# ==========================================
+# 8. STREAMLIT UI - OPS LOG
+# ==========================================
+def append_ops_log(message: str):
+    """Appends a message to the in-memory ops log for display."""
+    if "ops_log" not in st.session_state:
+        st.session_state.ops_log = []
+    timestamp = datetime.now().strftime("%Y-%m-d %H:%M:%S")
+    st.session_state.ops_log.append(f"[{timestamp}] {message}")
+
+
+def show_ops_log():
+    """Displays the ops log in a styled container."""
+    if "ops_log" not in st.session_state or not st.session_state.ops_log:
+        st.info("No operations logged yet.")
+        return
+    
+    log_text = "\n".join(st.session_state.ops_log[-50:])
+    st.markdown(
+        f"""
+        <div style='background-color: #0a0a0a; color: #00ff00; padding: 15px; 
+                    border-radius: 8px; font-family: "Courier New", monospace; 
+                    font-size: 12px; max-height: 400px; overflow-y: auto; 
+                    border: 1px solid #00ff00;'>
+        <pre style='margin: 0; white-space: pre-wrap;'>{html.escape(log_text)}</pre>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+# ==========================================
+# 9. STREAMLIT UI - DIALOGS
+# ==========================================
+@st.dialog("RMA Actions", width="large")
+def show_rma_actions_dialog(row_data: pd.Series):
+    """Shows a dialog with action buttons for a selected RMA."""
+    rma_id = row_data.get("RMA ID", "N/A").split("rmaid=")[-1] # Extract from URL
+    shipment_id = safe_get(row_data.get("json_data", {}), "shipments.0.shipmentId")
+    existing_tracking = row_data.get("tracking_number", "")
+
+    st.subheader(f"Actions for RMA: {rma_id}")
+
+    tab_comments, tab_tracking, tab_details = st.tabs(["Comment Timeline", "Update Tracking", "RMA Details"])
+
+    with tab_comments:
+        st.markdown("#### Comment History")
+        comments = safe_get(row_data.get("json_data", {}), "comments", [])
+        with st.container(height=400):
+            if not comments:
+                st.info("No comments found for this RMA.")
+            else:
+                sorted_comments = sorted(comments, key=lambda c: c.get('datetime', ''), reverse=True)
+                for comment in sorted_comments:
+                    comment_date = format_date(safe_parse_date_iso(comment.get('datetime')))
+                    author = comment.get('triggeredBy', 'System')
+                    html_text = comment.get('htmlText', 'No content.')
+                    st.markdown(f"**{comment_date}** by *{author}*")
+                    st.markdown(f"> {html_text}", unsafe_allow_html=True)
+                    st.markdown("---")
+
+        # Form to add a new comment
+        with st.form(key=f"comment_form_{rma_id}"):
+            new_comment_text = st.text_area("Add a new comment:", height=100, key=f"comment_input_{rma_id}")
+            submit_comment = st.form_submit_button("Post Comment")
+
+            if submit_comment and new_comment_text and new_comment_text.strip():
+                if MY_API_KEY:
+                    success = post_rma_comment(MY_API_KEY, STORE_URL, rma_id, new_comment_text)
+                    if success:
+                        st.success("Comment posted successfully!")
+                        append_ops_log(f"Posted comment to RMA {rma_id}.")
+                        st.cache_data.clear()
+                        st.rerun()
+                    else:
+                        st.error("Failed to post comment.")
+                else:
+                    st.error("Cannot post comment: API Key is not configured.")
+
+    with tab_tracking:
+        st.markdown("#### Update Tracking")
+        new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking, key=f"tracking_input_{rma_id}")
+
+        if st.button("Submit Tracking Update", key=f"submit_tracking_{rma_id}"):
+            if not shipment_id:
+                st.error("Cannot update: No shipment ID found for this RMA.")
+            elif new_tracking_number and new_tracking_number.strip():
+                success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
+                if success:
+                    st.success(f"Tracking update for Shipment ID {shipment_id} to '{new_tracking_number}' initiated.")
+                    append_ops_log(f"Updated tracking for RMA {rma_id} to {new_tracking_number}.")
+                    st.cache_data.clear()
+                    st.rerun()
+                else:
+                    st.error(f"Tracking update failed: {message}")
+            else:
+                st.warning("Tracking number cannot be empty.")
+
+    with tab_details:
+        st.markdown("#### Raw RMA Data")
+        # Displaying the raw JSON data can be very useful for debugging
+        st.json(row_data.get("json_data", {}))
+
+
+@st.dialog("Update Tracking", width="large")
+def show_update_tracking_dialog(row_data: pd.Series):
+    """Shows a dialog to update the tracking number for an RMA."""
+    rma_id = row_data.get("rma_id", "")
+    shipment_id = safe_get(row_data.get("json_data", {}), "shipments.0.shipmentId")
+    existing_tracking = row_data.get("tracking_number", "")
+
+    st.subheader(f"Update Tracking for RMA: {rma_id}")
+
+    new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking)
+
+    if st.button("Submit Update"):
+        if not shipment_id:
+            st.error("Cannot update: No shipment ID found for this RMA. Please ensure the RMA has a shipment.")
+        elif new_tracking_number and new_tracking_number.strip():
+            # Call the push_tracking_update function from temp_update_rma_tracking.py
+            # Note: This requires importing push_tracking_update and defining MY_API_KEY and STORE_URL
+            # For this example, we'll simulate the call.
+            # success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
+            # if success:
+            st.success(f"Tracking update for Shipment ID {shipment_id} to '{new_tracking_number}' initiated. (Simulated)")
+        else:
+            st.warning("Tracking number cannot be empty.")
+
+@st.dialog("Data Table Log", width="large")
+def show_data_table_log():
+    """Shows the operations log in a dialog."""
+    st.subheader("Activity Log")
+    show_ops_log()
+    if st.button("Clear Log"):
+        st.session_state.ops_log = []
+        st.rerun()
+
+# ==========================================
+# 10. STREAMLIT UI - FILTER LOGIC
+# ==========================================
+def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Applies active filters from session_state to the dataframe.
+    """
+    if df.empty or not st.session_state.active_filters:
+        return df
+
+    combined_mask = pd.Series(False, index=df.index)
+
+    # Map filter names to conditions
+    filter_map = {
+        "Pending Requests": lambda d: d["status"].str.lower() == "pending",
+        "Received": lambda d: d["status"].str.lower() == "received",
+        "Courier Cancelled": lambda d: d["tracking_status"].str.lower().str.contains("courier cancelled", na=False),
+        "Approved > Submitted": lambda d: (d["status"].str.lower() == "approved") & d["tracking_status"].str.lower().str.contains("submitted to courier", na=False),
+        "Approved > Delivered": lambda d: (d["status"].str.lower() == "approved") & d["tracking_status"].str.lower().str.contains("delivered", na=False),
+        "No Tracking": lambda d: (d["status"].str.lower().isin(["approved", "received"])) & ((d["tracking_number"] == "") | (d["tracking_number"] == "-")),
+        "Resolution Actioned": lambda d: d["resolution_actioned"].str.lower() == "yes",
+        "No Resolution Actioned": lambda d: (d["status"].str.lower() == "received") & (d["resolution_actioned"].str.lower() != "yes"),
+        "In Transit": lambda d: d["tracking_status"].str.lower().str.contains("routing delivery|out for delivery", na=False),
+        "Issues": lambda d: (
+            ((d["status"].str.lower().isin(["approved", "received"])) & ((d["tracking_number"] == "") | (d["tracking_number"] == "-"))) |
+            (d["tracking_status"].str.lower().str.contains("courier cancelled", na=False)) |
+            (d["is_flagged"])
+        ),
+        "Flagged": lambda d: d["is_flagged"],
+    }
+
+    for active_filter in st.session_state.active_filters:
+        if active_filter in filter_map:
+            combined_mask |= filter_map[active_filter](df)
+
+    return df[combined_mask]
+
+
+def apply_additional_filters(df: pd.DataFrame) -> pd.DataFrame:
+    """Apply additional filters from the filter bar."""
+    if df.empty:
+        return df
+    
+    filtered = df.copy()
+    
+    # Status filter
+    status_multi = st.session_state.get("status_multi", [])
+    if status_multi:
+        filtered = filtered[filtered["status"].isin(status_multi)]
+    
+    # Resolution type filter
+    res_multi = st.session_state.get("res_multi", [])
+    if res_multi:
+        filtered = filtered[filtered["resolution_type"].isin(res_multi)]
+    
+    # Resolution actioned filter
+    actioned_multi = st.session_state.get("actioned_multi", [])
+    if actioned_multi:
+        if set(actioned_multi) == {"Yes"}:
+            filtered = filtered[filtered["resolution_actioned"].str.lower() == "yes"]
+        elif set(actioned_multi) == {"No"}:
+            filtered = filtered[filtered["resolution_actioned"].str.lower() != "yes"]
+    
+    # Tracking status filter
+    tracking_multi = st.session_state.get("tracking_multi", [])
+    if tracking_multi:
+        filtered = filtered[filtered["tracking_status"].isin(tracking_multi)]
+    
+    # Search query
+    search_query = st.session_state.get("search_query_input", "").strip()
+    if search_query:
+        search_lower = search_query.lower()
+        mask = (
+            filtered["rma_id"].astype(str).str.lower().str.contains(search_lower, na=False) |
+            filtered["order_name"].astype(str).str.lower().str.contains(search_lower, na=False) |
+            filtered["tracking_number"].astype(str).str.lower().str.contains(search_lower, na=False)
+        )
+        filtered = filtered[mask]
+    
+    return filtered
 
 
 def clear_all_filters():
-    """Clear all active filters."""
-    # Ensure all session state variables exist
-    if "active_filters" not in st.session_state:
-        st.session_state.active_filters = set()
-    
-    st.session_state.active_filters = set()
-    st.session_state.search_query_input = ""
+    """Clear all filter selections."""
     st.session_state.status_multi = []
     st.session_state.res_multi = []
     st.session_state.actioned_multi = []
-    st.session_state.tracking_status_multi = []
-    st.session_state.req_dates_selected = []
-    st.session_state.failure_refund = False
-    st.session_state.failure_upload = False
-    st.session_state.failure_shipment = False
+    st.session_state.tracking_multi = []
+    st.session_state.search_query_input = ""
+    st.session_state.active_filters = set()
 
-
-def update_data_table_log(rows: list):
-    if "data_table_log" not in st.session_state:
-        st.session_state.data_table_log = []
-    if "data_table_prev" not in st.session_state:
-        st.session_state.data_table_prev = {}
-
-    prev_map: Dict[str, Dict[str, str]] = st.session_state.data_table_prev
-    current_map = {}
-    new_entries = []
-    timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-
-    for row in rows:
-        rma_id = row.get("_rma_id_text") or row.get("RMA ID")
-        if not rma_id:
-            continue
-        status = row.get("Current Status", "Unknown")
-        resolution = row.get("resolutionType", "N/A")
-        current_map[rma_id] = {"status": status, "resolution": resolution}
-
-        prev = prev_map.get(rma_id)
-        if not prev:
-            continue
-        if prev.get("status") != status:
-            new_entries.append(f"{timestamp} | RMA {rma_id}: {prev.get('status')} → {status}")
-        if prev.get("resolution") != resolution:
-            new_entries.append(
-                f"{timestamp} | RMA {rma_id}: Resolution {prev.get('resolution')} → {resolution}"
-            )
-
-    if new_entries:
-        st.session_state.data_table_log = (new_entries + st.session_state.data_table_log)[:100]
-    st.session_state.data_table_prev = {**prev_map, **current_map}
-
-
-def header_last_sync_display(scopes: list) -> str:
-    scope_key = ",".join(scopes)
-    ts = get_last_sync(scope_key)
-    if not ts:
-        stamps = [get_last_sync(s) for s in scopes]
-        stamps = [stamp for stamp in stamps if stamp]
-        ts = max(stamps) if stamps else None
-    if not ts:
-        return "--"
-    return ts.astimezone().strftime("%H:%M")
-
-
-def format_time_ago(last_sync_ts: Optional[datetime]) -> str:
-    if not last_sync_ts:
-        return "Never"
-    time_ago = (_now_utc() - last_sync_ts).total_seconds()
-    if time_ago < 60:
-        return f"{int(time_ago)}s ago"
-    if time_ago < 3600:
-        return f"{int(time_ago / 60)}m ago"
-    return f"{int(time_ago / 3600)}h ago"
-
+def toggle_filter(filter_name: str):
+    """Adds or removes a filter from the active set."""
+    if "active_filters" not in st.session_state:
+        st.session_state.active_filters = set()
+    
+    if filter_name in st.session_state.active_filters:
+        st.session_state.active_filters.remove(filter_name)
+    else:
+        st.session_state.active_filters.add(filter_name)
 
 # ==========================================
-# NEW: Enhanced UI Components
+# 11. STREAMLIT UI - CSS STYLING
 # ==========================================
-def inject_enhanced_css():
-    """Inject enhanced CSS with dark/light mode support"""
+def inject_custom_css():
+    """Injects custom CSS for enhanced UI styling."""
     st.markdown(
         """
         <style>
-        /* Theme Variables */
-        :root {
-            /* Dark Theme (Default) */
-            --bg-primary: #0f172a;
-            --bg-secondary: #1e293b;
-            --bg-tertiary: #334155;
-            --text-primary: #f1f5f9;
-            --text-secondary: #cbd5e1;
-            --text-muted: #94a3b8;
-            --border-color: #475569;
-            --accent-primary: #3b82f6;
-            --accent-success: #22c55e;
-            --accent-warning: #f59e0b;
-            --accent-danger: #ef4444;
-            --accent-info: #06b6d4;
-            --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-            --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
-            --radius-sm: 0.375rem;
-            --radius-md: 0.5rem;
-            --radius-lg: 0.75rem;
-        }
-        
-        .light-mode {
-            --bg-primary: #ffffff;
-            --bg-secondary: #f8fafc;
-            --bg-tertiary: #e2e8f0;
-            --text-primary: #1e293b;
-            --text-secondary: #475569;
-            --text-muted: #64748b;
-            --border-color: #cbd5e1;
-            --accent-primary: #2563eb;
-            --accent-success: #16a34a;
-            --accent-warning: #d97706;
-            --accent-danger: #dc2626;
-            --accent-info: #0891b2;
-        }
-        
-        /* Enhanced Tile System */
-        .enhanced-tile {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-lg);
-            padding: 1.25rem;
-            margin-bottom: 1rem;
-            transition: all 0.2s ease;
+        /* Top header with Night-Blue/Sapphire-Red gradient and more sparkles */
+        .main-header {
+            background: linear-gradient(90deg,
+                #0A1931 0%, /* Night Blue */
+                #0077FF 100%); /* Sparkly Blue */
+            padding: 20px;
+            text-align: center;
+            border-radius: 10px;
+            margin-bottom: 10px;
+            box-shadow: 0 0 20px rgba(10, 25, 49, 0.7), 0 0 25px rgba(0, 119, 255, 0.6);
             position: relative;
             overflow: hidden;
         }
         
-        .enhanced-tile:hover {
-            transform: translateY(-2px);
-            box-shadow: var(--shadow-lg);
-            border-color: var(--accent-primary);
+        .main-header::before {
+            content: '✨';
+            position: absolute; font-size: 12px;
+            animation: sparkle 2.5s infinite linear;
+            left: 15%; top: 30%;
         }
         
-        .enhanced-tile.selected {
-            border-color: var(--accent-success);
-            background: linear-gradient(135deg, var(--bg-secondary) 0%, rgba(34, 197, 94, 0.05) 100%);
+        .main-header::after {
+            content: '✨';
+            position: absolute; font-size: 14px;
+            animation: sparkle 2s infinite linear 0.5s;
+            right: 20%; bottom: 25%;
         }
         
-        .enhanced-tile.favorite::before {
-            content: "★";
-            position: absolute;
-            top: 0.5rem;
-            right: 0.5rem;
-            color: #fbbf24;
-            font-size: 1rem;
-            z-index: 1;
+        @keyframes sparkle {
+            0%, 100% { opacity: 0; }
+            50% { opacity: 1; }
         }
         
-        /* Urgency Indicators */
-        .enhanced-tile.urgent {
-            border-left: 4px solid var(--accent-danger);
+        .main-header h1 {
+            color: #ffffff;
+            font-weight: bold; margin: 0;
+            text-shadow: 0 0 10px rgba(255, 255, 255, 0.8);
         }
         
-        .enhanced-tile.warning {
-            border-left: 4px solid var(--accent-warning);
-        }
-        
-        .enhanced-tile.success {
-            border-left: 4px solid var(--accent-success);
-        }
-        
-        .enhanced-tile.info {
-            border-left: 4px solid var(--accent-info);
-        }
-        
-        .enhanced-tile.active {
-            border-left: 4px solid var(--accent-primary);
-        }
-        
-        /* Tile Header */
-        .tile-header {
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-            margin-bottom: 1rem;
-        }
-        
-        .tile-icon {
-            font-size: 1.5rem;
-            flex-shrink: 0;
-        }
-        
-        .tile-title {
-            flex: 1;
-            font-weight: 600;
-            font-size: 0.875rem;
-            color: var(--text-primary);
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }
-        
-        .tile-badge {
-            background: var(--bg-tertiary);
-            color: var(--text-primary);
-            padding: 0.25rem 0.75rem;
-            border-radius: 999px;
-            font-weight: 700;
-            font-size: 1.25rem;
-            min-width: 3rem;
+        /* Connection status bar */
+        .connection-status {
+            background: rgba(20, 20, 20, 0.9);
+            border: 1px solid rgba(100, 100, 100, 0.3);
+            border-radius: 8px;
+            padding: 10px;
             text-align: center;
+            margin-bottom: 20px;
+            color: #00ff00;
+            font-size: 14px;
         }
         
-        .enhanced-tile.selected .tile-badge {
-            background: rgba(34, 197, 94, 0.15);
-            color: var(--accent-success);
-        }
-        
-        /* Tile Body */
-        .tile-body {
-            display: flex;
-            flex-direction: column;
-            gap: 0.75rem;
-        }
-        
-        .tile-meta {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-size: 0.75rem;
-            color: var(--text-muted);
-        }
-        
-        .tile-actions {
-            display: flex;
-            gap: 0.5rem;
-        }
-        
-        .tile-btn {
-            flex: 1;
-            padding: 0.5rem 0.75rem;
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-md);
-            background: var(--bg-tertiary);
-            color: var(--text-primary);
-            font-size: 0.75rem;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
+        /* Red neon power button */
+        .power-btn {
+            background-color: rgba(255, 0, 0, 0.2);
+            border: 2px solid #ff0000;
+            border-radius: 8px;
+            padding: 10px;
+            color: #ff0000;
+            font-weight: bold;
+            box-shadow: 0 0 15px rgba(255, 0, 0, 0.6);
             cursor: pointer;
-            transition: all 0.2s;
+            transition: all 0.3s;
+        }
+        
+        .power-btn:hover {
+            background-color: rgba(255, 0, 0, 0.4);
+            box-shadow: 0 0 25px rgba(255, 0, 0, 0.9);
+        }
+        
+        /* Metric cards */
+        .metric-card {
+            background: linear-gradient(135deg, rgba(30, 30, 30, 0.9), rgba(50, 50, 50, 0.9));
+            border: 1px solid rgba(100, 100, 100, 0.3);
+            border-radius: 10px;
+            padding: 15px;
             text-align: center;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            transition: transform 0.2s, box-shadow 0.2s;
+            cursor: pointer;
+            margin-bottom: 10px;
         }
         
-        .tile-btn:hover {
-            background: var(--accent-primary);
-            color: white;
-            border-color: var(--accent-primary);
+        .metric-card.selected {
+            border: 2px solid #00ff00;
+            box-shadow: 0 0 15px rgba(0, 255, 0, 0.5);
         }
         
-        .tile-btn.active {
-            background: var(--accent-success);
-            color: white;
-            border-color: var(--accent-success);
+        .metric-card .count {
+            font-size: 32px;
+            font-weight: bold;
+            color: #00ff00;
+            margin-bottom: 5px;
         }
         
-        .tile-btn.secondary {
-            background: transparent;
-            border-color: var(--border-color);
-        }
-        
-        .tile-btn.secondary:hover {
-            background: var(--bg-tertiary);
-        }
-        
-        /* Progress Indicators */
-        .progress-ring {
-            position: relative;
-            width: 40px;
-            height: 40px;
-        }
-        
-        .progress-ring-circle {
-            transform: rotate(-90deg);
-            transform-origin: 50% 50%;
-        }
-        
-        .progress-ring-bg {
-            fill: none;
-            stroke: var(--border-color);
-            stroke-width: 3;
-        }
-        
-        .progress-ring-fill {
-            fill: none;
-            stroke: var(--accent-success);
-            stroke-width: 3;
-            stroke-linecap: round;
-            transition: stroke-dashoffset 0.3s;
-        }
-        
-        .progress-text {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            font-size: 0.75rem;
-            font-weight: 600;
-            color: var(--text-primary);
-        }
-        
-        /* Summary Bar */
-        .summary-bar {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 1rem;
-            margin-bottom: 2rem;
-            padding: 1.5rem;
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-lg);
-        }
-        
-        .summary-item {
-            text-align: center;
-            padding: 1rem;
-            background: var(--bg-tertiary);
-            border-radius: var(--radius-md);
-            transition: all 0.2s;
-        }
-        
-        .summary-item:hover {
-            transform: translateY(-2px);
-            box-shadow: var(--shadow-md);
-        }
-        
-        .summary-value {
-            font-size: 2rem;
-            font-weight: 800;
-            color: var(--text-primary);
-            margin-bottom: 0.25rem;
-            font-variant-numeric: tabular-nums;
-        }
-        
-        .summary-label {
-            font-size: 0.75rem;
-            color: var(--text-muted);
+        .metric-card .label {
+            font-size: 14px;
+            color: #aaaaaa;
             text-transform: uppercase;
-            letter-spacing: 0.1em;
         }
         
-        /* Grid Layout */
-        .command-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-            gap: 1rem;
-            margin-bottom: 2rem;
+        .metric-card .updated {
+            font-size: 11px;
+            color: #666666;
+            margin-top: 5px;
         }
         
-        /* Bulk Actions */
-        .bulk-actions-bar {
-            position: sticky;
-            top: 0;
-            z-index: 100;
-            background: var(--bg-secondary);
-            border-bottom: 1px solid var(--border-color);
-            padding: 1rem;
-            margin-bottom: 1rem;
-            backdrop-filter: blur(10px);
+        /* Wrapper for filter buttons to apply hover effect */
+        .filter-button-wrapper {
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .filter-button-wrapper:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 6px 10px rgba(0, 0, 0, 0.4);
         }
         
-        .bulk-actions-content {
+        /* Performance metrics inline */
+        .perf-metrics {
             display: flex;
+            justify-content: space-around;
             align-items: center;
-            gap: 1rem;
-            max-width: 1200px;
-            margin: 0 auto;
+            background: rgba(20, 20, 20, 0.8);
+            border: 1px solid rgba(80, 80, 80, 0.5);
+            border-radius: 8px;
+            padding: 10px;
+            margin-top: 10px;
         }
         
-        .selected-count {
-            font-weight: 600;
-            color: var(--accent-primary);
-        }
-        
-        /* Performance Metrics */
-        .metrics-panel {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-lg);
-            padding: 1.5rem;
-            margin-bottom: 2rem;
-        }
-        
-        .metrics-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-            gap: 1rem;
-            margin-top: 1rem;
-        }
-        
-        .metric-item {
+        .perf-metric {
             text-align: center;
-            padding: 1rem;
-            background: var(--bg-tertiary);
-            border-radius: var(--radius-md);
+            padding: 0 15px;
         }
         
-        .metric-value {
-            font-size: 1.5rem;
-            font-weight: 700;
-            color: var(--text-primary);
-            margin-bottom: 0.25rem;
+        .perf-metric .value {
+            font-size: 18px;
+            font-weight: bold;
+            color: #00ccff;
         }
         
-        .metric-label {
-            font-size: 0.75rem;
-            color: var(--text-muted);
+        .perf-metric .label {
+            font-size: 11px;
+            color: #888888;
             text-transform: uppercase;
-            letter-spacing: 0.05em;
         }
         
-        /* Export Presets */
-        .presets-panel {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-lg);
-            padding: 1.5rem;
-            margin-bottom: 2rem;
+        /* Activity log terminal style */
+        .activity-log {
+            background-color: #0a0a0a;
+            color: #00ff00;
+            padding: 15px;
+            border-radius: 8px;
+            font-family: "Courier New", monospace;
+            font-size: 12px;
+            max-height: 300px;
+            overflow-y: auto;
+            border: 1px solid #00ff00;
+            box-shadow: 0 0 10px rgba(0, 255, 0, 0.3);
         }
         
-        .presets-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-            gap: 1rem;
-            margin-top: 1rem;
+        /* API Details panel */
+        .api-panel {
+            background: rgba(30, 30, 30, 0.9);
+            border: 1px solid rgba(100, 100, 100, 0.5);
+            border-radius: 10px;
+            padding: 15px;
+            margin-bottom: 15px;
         }
         
-        .preset-card {
-            background: var(--bg-tertiary);
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-md);
-            padding: 1rem;
-            cursor: pointer;
-            transition: all 0.2s;
+        .api-panel h3 {
+            color: #00ccff;
+            margin-bottom: 10px;
+            font-size: 16px;
         }
         
-        .preset-card:hover {
-            border-color: var(--accent-primary);
-            transform: translateY(-2px);
+        .api-setting {
+            margin-bottom: 10px;
+            padding: 8px;
+            background: rgba(40, 40, 40, 0.6);
+            border-radius: 5px;
         }
         
-        .preset-name {
-            font-weight: 600;
-            color: var(--text-primary);
-            margin-bottom: 0.5rem;
+        .api-setting-label {
+            color: #aaaaaa;
+            font-size: 12px;
+            margin-bottom: 3px;
         }
         
-        .preset-filters {
-            font-size: 0.75rem;
-            color: var(--text-muted);
+        .api-setting-value {
+            color: #00ff00;
+            font-weight: bold;
+            font-size: 14px;
         }
         
-        /* Keyboard Shortcuts Helper */
-        .shortcuts-helper {
-            position: fixed;
-            bottom: 1rem;
-            right: 1rem;
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-lg);
-            padding: 1rem;
-            max-width: 300px;
-            box-shadow: var(--shadow-lg);
-            z-index: 1000;
-        }
-        
-        .shortcut-item {
+        /* Table actions */
+        .table-actions-left {
             display: flex;
-            justify-content: space-between;
-            padding: 0.25rem 0;
-            border-bottom: 1px solid var(--border-color);
+            gap: 10px;
+            margin-bottom: 10px;
         }
         
-        .shortcut-item:last-child {
-            border-bottom: none;
+        .rows-count {
+            font-size: 14px;
+            color: #cccccc;
+            margin-bottom: 10px;
         }
         
-        .shortcut-key {
-            background: var(--bg-tertiary);
-            padding: 0.125rem 0.5rem;
-            border-radius: var(--radius-sm);
-            font-family: monospace;
-            font-size: 0.75rem;
+        .rows-count .value {
+            font-weight: bold;
+            color: #00ff00;
         }
         
-        /* Responsive Design */
-        @media (max-width: 768px) {
-            .command-grid {
-                grid-template-columns: 1fr;
-            }
-            
-            .summary-bar {
-                grid-template-columns: 1fr;
-            }
-            
-            .tile-actions {
-                flex-direction: column;
-            }
-            
-            .bulk-actions-content {
-                flex-direction: column;
-                align-items: stretch;
-            }
-        }
-        
-        /* Theme Toggle */
-        .theme-toggle {
-            position: fixed;
-            top: 1rem;
-            right: 1rem;
-            z-index: 1000;
-        }
-        
-        .theme-toggle-btn {
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: var(--radius-full);
-            padding: 0.5rem;
-            cursor: pointer;
-            transition: all 0.2s;
-        }
-        
-        .theme-toggle-btn:hover {
-            background: var(--accent-primary);
-            color: white;
+        .sync-time-bar {
+            background: rgba(20, 20, 20, 0.9);
+            border: 1px solid rgba(60, 60, 60, 0.5);
+            border-radius: 5px;
+            padding: 8px;
+            text-align: center;
+            color: #aaaaaa;
+            font-size: 12px;
+            margin-top: 10px;
         }
         </style>
         """,
         unsafe_allow_html=True
     )
 
+def create_tracking_url(tracking_number: str) -> str:
+    """Creates tracking URL, handling the update indicator."""
+    if not tracking_number or tracking_number == "-":
+        return "-"
+    
+    # Remove the update indicator for the URL
+    clean_tracking = tracking_number.replace(" ↻", "").strip()
+    return f"https://portal.thecourierguy.co.za/track?ref={clean_tracking}"
 
-def render_enhanced_tile(col, name: str, refresh_scope: str, semantic_label: str, icon: str):
-    """Render enhanced command center tile with all features."""
-    cfg = FILTERS.get(name)
-    if not cfg:
-        return
+def render_metric_card(column, label: str, count_key: str, filter_name: str, help_text: str = ""):
+    """Renders a single metric card and handles its click logic."""
+    count = counts.get(count_key, 0)
+    is_selected = filter_name in st.session_state.active_filters
     
-    count_key = cfg["count_key"]
-    active: Set[str] = st.session_state.active_filters
-    is_selected = name in active
-    is_favorite = name in st.session_state.user_settings.favorites
+    card_class = "metric-card selected" if is_selected else "metric-card"
     
-    count_val = counts.get(count_key, 0)
-    last_sync_ts = get_last_sync(refresh_scope)
-    time_ago_str = format_time_ago(last_sync_ts)
-    
-    # Determine urgency level
-    urgency_levels = {
-        "Flagged": "urgent",
-        "No Tracking": "warning", 
-        "Courier Cancelled": "error",
-        "Pending Requests": "info",
-        "Approved - Submitted": "success",
-        "Approved - In Transit": "active",
-        "Received": "neutral",
-        "Approved - Delivered": "success",
-        "Resolution Actioned": "success",
-        "No Resolution Actioned": "warning",
-    }
-    
-    urgency = urgency_levels.get(name, "neutral")
-    
-    with col:
-        st.markdown(f"<div class='enhanced-tile {urgency} {'selected' if is_selected else ''} {'favorite' if is_favorite else ''}'>", unsafe_allow_html=True)
+    with column:
+        st.markdown(
+            f"""
+            <div class='{card_class}' title='{help_text}'>
+                <div class='count'>{count}</div>
+                <div class='label'>{label}</div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+        # Wrapper for hover effect
+        st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
         
-        # Header
-        st.markdown(f"""
-        <div class="tile-header">
-            <span class="tile-icon">{icon}</span>
-            <span class="tile-title">{semantic_label}</span>
-            <span class="tile-badge">{count_val}</span>
-        </div>
-        """, unsafe_allow_html=True)
+        # Visible button for action
+        if st.button("Click to filter", key=f"btn_{filter_name}", use_container_width=True):
+            toggle_filter(filter_name)
+            st.rerun()
+            
+        st.markdown("</div>", unsafe_allow_html=True)
 
-        # Body
-        st.markdown('<div class="tile-body">', unsafe_allow_html=True)
+# ==========================================
+# 12. STREAMLIT UI - MAIN FUNCTION
+# ==========================================
+def main():
+    """Main Streamlit application entry point."""
+    global counts
 
-        # Meta row with actions
-        meta_cols = st.columns([2, 1])
-        with meta_cols[0]:
-            st.markdown(f'<div class="tile-meta"><span class="time-ago">Updated {time_ago_str}</span></div>', unsafe_allow_html=True)
-        with meta_cols[1]:
-            action_cols = st.columns(2)
-            with action_cols[0]:
-                if st.button("⟳", key=f"refresh_{name}", help="Refresh this category"):
-                    force_refresh_rma_ids(ids_for_filter(name), refresh_scope)
-            with action_cols[1]:
-                if st.button('★' if is_favorite else '☆', key=f"fav_{name}", help="Toggle favorite"):
-                    if is_favorite:
-                        st.session_state.user_settings.favorites.remove(name)
-                    else:
-                        st.session_state.user_settings.favorites.append(name)
-                    save_user_settings(st.session_state.user_settings)
-                    st.rerun()
-
-        # View Details Button
-        button_label = "✓ VIEWING" if is_selected else "VIEW DETAILS"
-        if st.button(button_label, key=f"view_{name}", use_container_width=True):
-            toggle_filter(name)
-
-        st.markdown('</div>', unsafe_allow_html=True) # close tile-body
-        st.markdown('</div>', unsafe_allow_html=True) # close enhanced-tile
-
-
-def render_summary_bar():
-    """Render summary statistics bar."""
-    total_open = sum(counts.get(k, 0) for k in ["PendingRequests", "ApprovedSubmitted", "ApprovedInTransit", "Received"])
-    total_issues = counts.get("Flagged", 0) + counts.get("NoTracking", 0) + counts.get("CourierCancelled", 0)
-    total_pending = counts.get("PendingRequests", 0)
-    total_in_transit = counts.get("ApprovedInTransit", 0)
-    
-    st.markdown(
-        f"""
-        <div class="summary-bar">
-            <div class="summary-item">
-                <div class="summary-value">{total_open}</div>
-                <div class="summary-label">Total Open</div>
-            </div>
-            <div class="summary-item">
-                <div class="summary-value">{total_pending}</div>
-                <div class="summary-label">Pending</div>
-            </div>
-            <div class="summary-item">
-                <div class="summary-value">{total_in_transit}</div>
-                <div class="summary-label">In Transit</div>
-            </div>
-            <div class="summary-item">
-                <div class="summary-value">{total_issues}</div>
-                <div class="summary-label">Issues</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True
+    st.set_page_config(
+        page_title="Levi's ReturnGO Ops Dashboard",
+        page_icon="📦",
+        layout="wide",
+        initial_sidebar_state="expanded",
     )
 
-
-def render_performance_metrics():
-    """Render performance metrics panel."""
-    if not st.session_state.user_settings.performance_metrics:
-        return
-    
-    metrics = st.session_state.performance_metrics
-    
-    # Calculate cache hit rate (simplified)
-    total_calls = len(metrics.api_call_times) if metrics.api_call_times else 1
-    cache_hits = total_calls - (total_calls // 4)  # Simplified estimation
-    cache_hit_rate = (cache_hits / total_calls) * 100 if total_calls > 0 else 0
-    
-    st.markdown(
-        """
-        <div class="metrics-panel">
-            <h4 style="margin: 0 0 1rem 0; color: var(--text-primary);">Performance Metrics</h4>
-            <div class="metrics-grid">
-        """,
-        unsafe_allow_html=True
-    )
-    
-    # Metric items
-    metric_items = [
-        ("Avg Response", f"{metrics.avg_response_time:.2f}s"),
-        ("Last Sync", f"{metrics.last_sync_duration:.1f}s"),
-        ("Cache Hit Rate", f"{cache_hit_rate:.1f}%"),
-        ("API Calls", f"{total_calls}"),
-    ]
-    
-    for label, value in metric_items:
+    # Disconnected state overlay
+    if st.session_state.get("disconnected"):
         st.markdown(
-            f"""
-            <div class="metric-item">
-                <div class="metric-value">{value}</div>
-                <div class="metric-label">{label}</div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    
-    st.markdown("</div></div>", unsafe_allow_html=True)
-
-
-def render_export_presets():
-    """Render export presets panel."""
-    if not st.session_state.user_settings.export_presets:
-        return
-    
-    st.markdown(
-        """
-        <div class="presets-panel">
-            <h4 style="margin: 0 0 1rem 0; color: var(--text-primary);">Export Presets</h4>
-            <div class="presets-grid">
-        """,
-        unsafe_allow_html=True
-    )
-    
-    for preset_name, preset_config in st.session_state.user_settings.export_presets.items():
-        filters = preset_config.get("filters", [])
-        st.markdown(
-            f"""
-            <div class="preset-card" onclick="applyPreset('{preset_name}')">
-                <div class="preset-name">{preset_name}</div>
-                <div class="preset-filters">{', '.join(filters[:3])}{'...' if len(filters) > 3 else ''}</div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    
-    st.markdown("</div></div>", unsafe_allow_html=True)
-    
-    # Add JavaScript for preset application
-    components.html(
-        """
-        <script>
-        function applyPreset(presetName) {
-            window.parent.postMessage({
-                type: 'streamlit:setComponentValue',
-                value: {presetName: presetName, action: 'apply_preset'}
-            }, '*');
-        }
-        </script>
-        """,
-        height=0
-    )
-
-
-def handle_keyboard_shortcuts():
-    """Handle keyboard shortcuts."""
-    if not st.session_state.user_settings.keyboard_shortcuts:
-        return
-    
-    # Create a hidden text input for capturing keyboard events
-    # Fix: Add a non-empty label
-    key_pressed = st.text_input(
-        "Keyboard input",  # Non-empty label
-        key="keyboard_input", 
-        label_visibility="collapsed"
-    )
-    
-    if key_pressed:
-        shortcut = KEYBOARD_SHORTCUTS.get(key_pressed.lower())
-        if shortcut:
-            if shortcut == "search":
-                st.session_state.search_query_input = ""
-                st.rerun()
-            elif shortcut == "toggle_favorites":
-                # Toggle favorites mode
-                if "show_favorites" in st.session_state:
-                    st.session_state.show_favorites = not st.session_state.show_favorites
-                else:
-                    st.session_state.show_favorites = True
-                st.rerun()
-            elif shortcut == "refresh_all":
-                perform_sync(full=True)
-            elif shortcut == "export_csv":
-                st.session_state.export_csv = True
-            elif shortcut == "clear_filters":
-                clear_all_filters()
-            elif shortcut in FILTERS:
-                toggle_filter(shortcut)
-
-
-def render_keyboard_shortcuts_helper():
-    """Render keyboard shortcuts helper."""
-    if not st.session_state.user_settings.keyboard_shortcuts:
-        return
-    
-    with st.expander("⌨️ Keyboard Shortcuts"):
-        cols = st.columns(2)
-        for i, (key, action) in enumerate(KEYBOARD_SHORTCUTS.items()):
-            with cols[i % 2]:
-                st.markdown(f"**{key.upper()}** → {action}")
-
-
-def render_bulk_actions():
-    """Render bulk actions bar."""
-    selected_filters = st.session_state.active_filters
-    if not selected_filters:
-        return
-    
-    selected_count = sum(counts.get(FILTERS[f]["count_key"], 0) for f in selected_filters if f in FILTERS)
-    
-    st.markdown(
-        f"""
-        <div class="bulk-actions-bar">
-            <div class="bulk-actions-content">
-                <div class="selected-count">{selected_count} items selected</div>
-                <div style="display: flex; gap: 0.5rem;">
-                    <button onclick="handleBulkAction('refresh')" style="padding: 0.5rem 1rem; background: var(--accent-primary); color: white; border: none; border-radius: var(--radius-md); cursor: pointer;">
-                        Refresh All
-                    </button>
-                    <button onclick="handleBulkAction('export')" style="padding: 0.5rem 1rem; background: var(--accent-success); color: white; border: none; border-radius: var(--radius-md); cursor: pointer;">
-                        Export Selected
-                    </button>
+            """
+            <style>
+            .shutdown-overlay {
+                position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+                background: rgba(0,0,0,0.9); z-index: 9998;
+                display: flex; justify-content: center; align-items: center;
+                color: white; text-align: center;
+            }
+            .shutdown-overlay h2 { color: #ff4b4b; }
+            </style>
+            <div class="shutdown-overlay">
+                <div>
+                    <h2>System Shutdown</h2>
+                    <p>All processing has been stopped. Please close the browser tab.</p>
                 </div>
             </div>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
+            """, unsafe_allow_html=True)
+        st.stop() # type: ignore
     
-    components.html(
-        """
-        <script>
-        function handleBulkAction(action) {
-            window.parent.postMessage({
-                type: 'streamlit:setComponentValue',
-                value: {action: 'bulk_' + action}
-            }, '*');
-        }
-        </script>
-        """,
-        height=0
-    )
 
+    inject_custom_css()
 
-def render_theme_toggle():
-    """Render theme toggle button."""
-    st.markdown(
-        """
-        <div class="theme-toggle">
-            <button class="theme-toggle-btn" onclick="toggleTheme()">
-                🌓
-            </button>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-    
-    components.html(
-        """
-        <script>
-        function toggleTheme() {
-            const root = document.documentElement;
-            const currentTheme = root.classList.contains('light-mode') ? 'light' : 'dark';
-            const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
-            
-            if (newTheme === 'light') {
-                root.classList.add('light-mode');
-            } else {
-                root.classList.remove('light-mode');
-            }
-            
-            // Save theme preference
-            window.parent.postMessage({
-                type: 'streamlit:setComponentValue',
-                value: {theme: newTheme, action: 'change_theme'}
-            }, '*');
-        }
-        </script>
-        """,
-        height=0
-    )
-
-
-# ==========================================
-# 12. FILTER DEFINITIONS (multi-select)
-# ==========================================
-FilterFn = Callable[[pd.DataFrame], pd.Series]
-
-FILTERS: Dict[str, Dict[str, Any]] = {
-    "Pending Requests": {
-        "icon": "⏳",
-        "count_key": "PendingRequests",
-        "scope": "Pending",
-        "fn": lambda d: d["Current Status"] == "Pending",
-    },
-    "Approved - Submitted": {
-        "icon": "📬",
-        "count_key": "ApprovedSubmitted",
-        "scope": "FILTER_ApprovedSubmitted",
-        "fn": lambda d: (
-            (d["Current Status"] == "Approved")
-            & (d["Tracking Status"].str.contains("Submitted to Courier", case=False, na=False))
-        ),
-    },
-    "Approved - In Transit": {
-        "icon": "🚚",
-        "count_key": "ApprovedInTransit",
-        "scope": "FILTER_ApprovedInTransit",
-        "fn": lambda d: (
-            (d["Current Status"] == "Approved")
-            & (d["DisplayTrack"] != "")
-            & (d["Tracking Status"].str.contains("routing delivery", case=False, na=False))
-        ),
-    },
-    "Received": {
-        "icon": "📦",
-        "count_key": "Received",
-        "scope": "Received",
-        "fn": lambda d: d["Current Status"] == "Received",
-    },
-    "No Tracking": {
-        "icon": "🚫",
-        "count_key": "NoTracking",
-        "scope": "FILTER_NoTracking",
-        "fn": lambda d: d["is_nt"],
-    },
-    "Flagged": {
-        "icon": "🚩",
-        "count_key": "Flagged",
-        "scope": "FILTER_Flagged",
-        "fn": lambda d: d["is_fg"],
-    },
-    "Courier Cancelled": {
-        "icon": "🛑",
-        "count_key": "CourierCancelled",
-        "scope": "FILTER_CourierCancelled",
-        "fn": lambda d: d["is_cc"],
-    },
-    "Approved - Delivered": {
-        "icon": "📬",
-        "count_key": "ApprovedDelivered",
-        "scope": "FILTER_ApprovedDelivered",
-        "fn": lambda d: d["is_ad"],
-    },
-    "Resolution Actioned": {
-        "icon": "💳",
-        "count_key": "ResolutionActioned",
-        "scope": "FILTER_ResolutionActioned",
-        "fn": lambda d: d["is_ra"],
-    },
-    "No Resolution Actioned": {
-        "icon": "⏸️",
-        "count_key": "NoResolutionActioned",
-        "scope": "FILTER_NoResolutionActioned",
-        "fn": lambda d: d["is_nra"],
-    },
-}
-
-API_OPERATIONS = {
-    "Sync: Pending Requests": {
-        "type": "status_sync",
-        "statuses": ["Pending"],
-        "scope": "Pending",
-    },
-    "Sync: Approved - Submitted": {
-        "type": "filter_sync",
-        "statuses": ["Approved"],
-        "scope": "FILTER_ApprovedSubmitted",
-        "filter_name": "Approved - Submitted",
-    },
-    "Sync: Approved - In Transit": {
-        "type": "filter_sync",
-        "statuses": ["Approved"],
-        "scope": "FILTER_ApprovedInTransit",
-        "filter_name": "Approved - In Transit",
-    },
-    "Sync: Received": {
-        "type": "status_sync",
-        "statuses": ["Received"],
-        "scope": "Received",
-    },
-    "Sync: All Open (Pending, Approved, Received)": {
-        "type": "status_sync",
-        "statuses": ACTIVE_STATUSES,
-        "scope": "ALL_OPEN",
-    },
-    "RMA Details (/rma/{id})": {
-        "type": "rma_detail",
-        "requires_context": True,
-    },
-    "Batch Refresh Courier Status": {
-        "type": "batch_courier",
-    },
-    "Export to CSV": {
-        "type": "export_csv",
-    },
-}
-
-
-def current_filter_mask(df: pd.DataFrame) -> pd.Series:
-    """
-    Apply active filters and return a boolean mask.
-    Handles multi-select with OR logic.
-    """
-    active: Set[str] = st.session_state.active_filters
-    if df.empty:
-        return pd.Series([], dtype=bool)
-    if not active:
-        return pd.Series([True] * len(df), index=df.index)
-
-    masks = []
-    for name in active:
-        cfg = FILTERS.get(name)
-        if not cfg:
-            continue
-        fn: FilterFn = cfg["fn"]
-        masks.append(fn(df))
-
-    if not masks:
-        return pd.Series([True] * len(df), index=df.index)
-
-    combined_mask = masks[0].copy()
-    for m in masks[1:]:
-        combined_mask = combined_mask | m
-    return combined_mask
-
-
-def deduplicate_filtered_rmas(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Remove duplicate RMAs that appear in multiple filters.
-    Keep only the instance with the most recent update timestamp.
-    """
-    if df.empty:
-        return df
-
-    if "_rma_id_text" not in df.columns:
-        logger.warning("Cannot deduplicate: _rma_id_text column missing")
-        return df
-
-    def get_last_fetched_ts(row: pd.Series) -> datetime:
-        try:
-            last_fetched_iso = row.get("_last_fetched_iso")
-            if last_fetched_iso:
-                try:
-                    return datetime.fromisoformat(last_fetched_iso)
-                except (ValueError, TypeError):
-                    pass
-
-            req_date = row.get("Requested date", "")
-            if req_date and req_date != "N/A":
-                try:
-                    return datetime.fromisoformat(req_date[:10]).replace(tzinfo=timezone.utc)
-                except (ValueError, TypeError):
-                    pass
-
-            return datetime.min.replace(tzinfo=timezone.utc)
-        except Exception:
-            return datetime.min.replace(tzinfo=timezone.utc)
-
-    df_work = df.copy()
-    df_work["_dedup_ts"] = df_work.apply(get_last_fetched_ts, axis=1)
-
-    df_deduped = (
-        df_work.sort_values(["_rma_id_text", "_dedup_ts"], ascending=[True, False])
-        .drop_duplicates(subset="_rma_id_text", keep="first")
-        .drop(columns=["_dedup_ts"])
-    )
-
-    num_removed = len(df_work) - len(df_deduped)
-    if num_removed > 0:
-        logger.info("Removed %s duplicate RMAs (kept most recent)", num_removed)
-
-    return df_deduped
-
-
-def ids_for_filter(name: str) -> list:
-    """Get RMA IDs that match a specific filter."""
-    if df_view.empty:
-        return []
-    cfg = FILTERS.get(name)
-    if not cfg:
-        logger.warning("Filter '%s' not found in FILTERS config", name)
-        return []
-    fn: FilterFn = cfg["fn"]
-    try:
-        mask = fn(df_view)
-        if mask is None or mask.empty:
-            return []
-
-        filtered_df = df_view.loc[mask].copy()
-        if len(st.session_state.active_filters) > 1:
-            filtered_df = deduplicate_filtered_rmas(filtered_df)
-
-        return filtered_df["_rma_id_text"].astype(str).tolist()
-    except Exception as exc:
-        logger.error("Error getting IDs for filter '%s': %s", name, exc)
-        return []
-
-
-def execute_api_operation(endpoint: str, context: str = ""):
-    """Execute the selected API operation."""
-    global df_view
-
-    if st.session_state.get("disconnected"):
-        append_ops_log("System is disconnected. Login again to run API operations.", level="warning")
-        return
-
-    logger.info("Executing API operation: %s (context: %s)", endpoint, context or "none")
-
-    operation = API_OPERATIONS.get(endpoint)
-    if not operation:
-        append_ops_log(f"Unknown operation: {endpoint}", level="error")
-        logger.error("Unknown API operation: %s", endpoint)
-        return
-
-    op_type = operation.get("type")
-    if not op_type:
-        append_ops_log(f"Operation '{endpoint}' has no type defined in API_OPERATIONS", level="error")
-        logger.error("Operation '%s' missing type field", endpoint)
-        return
-
-    if op_type == "status_sync":
-        statuses = operation["statuses"]
-        perform_sync(statuses=statuses, full=False)
-        return
-
-    if op_type == "filter_sync":
-        statuses = operation.get("statuses")
-        filter_name = operation.get("filter_name")
-        scope = operation.get("scope")
-
-        append_ops_log(f"Syncing {filter_name}...")
-        perform_sync(statuses=statuses, full=False, rerun=False)
-
-        if filter_name and filter_name in FILTERS and scope:
-            matching_ids = ids_for_filter(filter_name)
-            if matching_ids:
-                force_refresh_rma_ids(matching_ids, scope)
-            else:
-                append_ops_log(f"No RMAs match {filter_name} filter.")
-        elif filter_name and filter_name in FILTERS and not scope:
-            append_ops_log(f"Operation '{endpoint}' missing required 'scope' field", level="error")
-        return
-
-    if op_type == "rma_detail":
-        if not context:
-            append_ops_log("Please enter an RMA ID", level="error")
-            return
-        append_ops_log(f"Fetching RMA {context}...")
-        rma_data = fetch_rma_detail(context, force=True)
-        if rma_data:
-            append_ops_log(f"✅ Refreshed RMA {context}")
-            st.session_state.cache_version = st.session_state.get("cache_version", 0) + 1
-            st.rerun()
-        else:
-            append_ops_log(f"Failed to fetch RMA {context}", level="error")
-        return
-
-    if op_type == "batch_courier":
-        if df_view.empty:
-            append_ops_log("No data loaded. Sync dashboard first.", level="warning")
-            return
-
-        rmas_with_tracking = df_view[df_view["DisplayTrack"] != ""].copy()
-        rma_ids = rmas_with_tracking["_rma_id_text"].tolist()
-
-        if not rma_ids:
-            append_ops_log("No RMAs with tracking numbers found.")
-            return
-
-        force_refresh_rma_ids(rma_ids, "BATCH_COURIER_REFRESH")
-        return
-
-    if op_type == "export_csv":
-        if df_view.empty:
-            append_ops_log("No data to export. Sync dashboard first.", level="warning")
-            return
-
-        csv = df_view.to_csv(index=False)
-        st.download_button(
-            label="📥 Download CSV",
-            data=csv,
-            file_name=f"returngo_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-            mime="text/csv",
-        )
-        return
-
-    append_ops_log(f"Unknown operation type '{op_type}' for endpoint '{endpoint}'", level="error")
-    logger.error("Unknown operation type '%s' for endpoint '%s'", op_type, endpoint)
-
-
-def main():
-    global df_view, counts
-
-    st.set_page_config(page_title="Levi's ReturnGO Ops", layout="wide", page_icon="📤")
-    
-    # Initialize enhanced features
+    # Initialize session state
+    if "active_filters" not in st.session_state:
+        st.session_state.active_filters = set()
+    if "last_sync_time" not in st.session_state:
+        st.session_state.last_sync_time = None
+    if "ops_log" not in st.session_state:
+        st.session_state.ops_log = []
     if "user_settings" not in st.session_state:
         st.session_state.user_settings = load_user_settings()
     if "performance_metrics" not in st.session_state:
         st.session_state.performance_metrics = load_performance_metrics()
-    
-    # ==========================================
-    # INITIALIZE ALL SESSION STATE VARIABLES
-    # ==========================================
-    default_state = {
-        "active_filters": set(),
-        "search_query_input": "",
-        "status_multi": [],
-        "res_multi": [],
-        "actioned_multi": [],
-        "tracking_status_multi": [],
-        "req_dates_selected": [],
-        "failure_refund": False,
-        "failure_upload": False,
-        "failure_shipment": False,
-        "cache_version": 0,
-        "ops_log": [],
-        "schema_log": [],
-        "table_autosize": False,
-        "disconnected": False,
-        "show_favorites": False,
-        "show_toast": False,
-        "last_sync_pressed": None,
-        "last_sync_time": None,
-        "export_csv": False,
-        "copy_all_payload": None,
-        "suppress_row_dialog": False,
-        "api_context_input": "",
-        "api_endpoint_selector": list(API_OPERATIONS.keys())[0] if API_OPERATIONS else "",
-        "data_table_log": [],
-        "data_table_prev": {},
-    }
-    
-    # Initialize missing session state variables
-    for key, default_value in default_state.items():
-        if key not in st.session_state:
-            st.session_state[key] = default_value
-    
-    inject_enhanced_css()
-    
-    # Apply theme
-    if st.session_state.user_settings.theme == "light":
-        st.markdown('<style>.light-mode {}</style>', unsafe_allow_html=True)
-    
-    # Keyboard shortcuts - FIXED with proper label
-    handle_keyboard_shortcuts()
+    if 'rma_df' not in st.session_state:
+        st.session_state.rma_df = None
 
-    # Theme toggle
-    render_theme_toggle()
-
-    # --- Preserve scroll position ---
-    components.html(
+    # Top header with blue-red gradient and sparkles
+    st.markdown(
         """
-        <script>
-        const y = window.localStorage.getItem("scrollY");
-        if (y) window.scrollTo(0, parseInt(y));
-        window.addEventListener("scroll", () => {
-          window.localStorage.setItem("scrollY", window.scrollY);
-        }, { passive: true });
-        </script>
+        <div class="main-header">
+            <h1>LEVI'S RETURNGO OPS DASHBOARD</h1>
+        </div>
         """,
-        height=0,
+        unsafe_allow_html=True
+    )
+    
+    # Connection status bar
+    last_sync_time = st.session_state.get("last_sync_time")
+    sync_time_display = (
+        last_sync_time.strftime("%Y-%m-%d %H:%M:%S UTC")
+        if last_sync_time
+        else "N/A"
+    )
+    st.markdown(
+        f"""
+        <div class="connection-status">
+            🟢 Connected to store: <strong>{STORE_URL}</strong>
+        </div>
+        """,
+        unsafe_allow_html=True
     )
 
-    # ==========================================
-    # 0. UI: Sync Dashboard in Sidebar
-    # ==========================================
+    # Sidebar
     with st.sidebar:
-        st.subheader("Data Operations")
-
-        if st.button("🚀 Fetch from ReturnGo API", key="btn_sync_all", type="primary", help="Fetch latest data from the ReturnGO API for all stores and statuses. This may take several minutes."):
-            st.session_state.last_sync_pressed = datetime.now()
-            perform_sync(full=True)
+        st.markdown("<div class='api-panel'>", unsafe_allow_html=True)
+        st.markdown("### 🔌 API Details")
         
-        if st.button("🔄 Update From Database", help="Reload data from the local database cache without calling the API."):
-            st.session_state.cache_version = st.session_state.get('cache_version', 0) + 1
-            append_ops_log("✅ Dashboard updated from database")
+        # API Settings
+        st.markdown("<div class='api-setting'>", unsafe_allow_html=True)
+        st.markdown("<div class='api-setting-label'>Store URL</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='api-setting-value'>{STORE_URL}</div>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+        st.markdown("<div class='api-setting'>", unsafe_allow_html=True)
+        st.markdown("<div class='api-setting-label'>API Key Status</div>", unsafe_allow_html=True)
+        api_status = "🟢 Active" if MY_API_KEY else "🔴 Missing"
+        st.markdown(f"<div class='api-setting-value'>{api_status}</div>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+        st.markdown("<div class='api-setting'>", unsafe_allow_html=True)
+        st.markdown("<div class='api-setting-label'>Rate Limit (RPS)</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='api-setting-value'>{RG_RPS}</div>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+        st.markdown("<div class='api-setting'>", unsafe_allow_html=True)
+        st.markdown("<div class='api-setting-label'>Cache TTL</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='api-setting-value'>{CACHE_EXPIRY_HOURS}h</div>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+        st.markdown("<div class='api-setting'>", unsafe_allow_html=True)
+        st.markdown("<div class='api-setting-label'>Max Workers</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='api-setting-value'>{MAX_WORKERS}</div>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+        st.markdown("</div>", unsafe_allow_html=True)
+        
+        st.markdown("---")
+
+        # Cache & Sync controls
+        st.subheader("Cache & Sync")
+        if st.button("🔄 Clear Cache & Full Refresh", use_container_width=True, help="Clears all local data and fetches the latest from the API.", key="btn_clear_cache"):
+            with st.spinner("Clearing cache and refreshing data..."):
+                st.cache_data.clear()
+                st.session_state.rma_df = None
+                append_ops_log("Cache cleared. Fetching fresh data.")
+            st.success("Cache cleared! Data will refresh.")
             st.rerun()
 
-        st.divider()
-
-        is_connected = bool(engine) and not st.session_state.get("disconnected")
-        db_status_led = "db-led-on" if is_connected else "db-led-off"
-        db_status_text = "✅ Database connection" if is_connected else "⚪ Database connection"
-        st.markdown(
-            f"<div class='db-status-line'><span class='db-led {db_status_led}'></span>{db_status_text}</div>",
-            unsafe_allow_html=True,
-        )
-
-        with st.expander("ℹ️ Database Info"):
-            if engine:
-                try:
-                    with engine.connect() as connection:
-                        rma_count_result = connection.execute(text("SELECT COUNT(*) FROM rmas")).scalar_one_or_none()
-                        rma_count = rma_count_result if rma_count_result is not None else 0
-
-                        sync_count_result = connection.execute(text("SELECT COUNT(*) FROM sync_logs")).scalar_one_or_none()
-                        sync_count = sync_count_result if sync_count_result is not None else 0
-
-                    st.info(f"📊 Database contains: **{rma_count}** RMAs, **{sync_count}** sync logs")
-                except Exception as e:
-                    st.warning(f"Could not read database stats: {e}")
-            else:
-                st.warning("⚠️ Database engine not initialized.")
-
-        if st.button("🗑️ Reset Cache", key="btn_reset", help="⚠️ Delete ALL cached data from database. Use only for troubleshooting. Next sync will take longer."):
-            if clear_db():
-                st.session_state.cache_version = st.session_state.get("cache_version", 0) + 1
-                append_ops_log("Database has been cleared!")
-                st.rerun()
-            else:
-                append_ops_log("Failed to clear the database.", level="error")
-
-        if st.button("🔬 Verify DB Schema", key="btn_verify_schema", help="Inspect table and column availability for the current database connection."):
-            with st.spinner("Inspecting database..."):
-                from sqlalchemy import inspect
-
-                try:
-                    conn_details = {
-                        "host": st.secrets.connections.postgresql.host,
-                        "database": st.secrets.connections.postgresql.database,
-                        "username": st.secrets.connections.postgresql.username
-                    }
-                    append_schema_log(
-                        f"Connection target: {conn_details['host']} / {conn_details['database']} ({conn_details['username']})"
-                    )
-                except Exception as e:
-                    append_schema_log(
-                        f"Could not read connection secrets from secrets.toml: {e}", level="error"
-                    )
-
-                def get_schema_info(engine):
-                    if engine is None:
-                        return {"error": "Database engine is not initialized."}
-                    try:
-                        inspector = inspect(engine)
-                        table_names = inspector.get_table_names()
-                        if not table_names:
-                            return {"error": "No tables found in the database. The 'init_database' function may have failed or the database is empty."}
-                        
-                        schemas = {}
-                        for table_name in table_names:
-                            schemas[table_name] = []
-                            columns = inspector.get_columns(table_name)
-                            for column in columns:
-                                schemas[table_name].append(f"{column['name']} ({column['type']})")
-                        return schemas
-                    except Exception as e:
-                        return {"error": f"An error occurred while inspecting the schema: {e}"}
-
-                schema_info = get_schema_info(engine)
-                
-                if "error" in schema_info:
-                    append_schema_log(schema_info["error"], level="error")
-                else:
-                    summary = []
-                    for table_name, columns in schema_info.items():
-                        summary.append(f"{table_name} ({len(columns)} columns)")
-                    append_schema_log("Schema inspection complete.")
-                    append_schema_log("Tables: " + ", ".join(summary))
-
-        # Enhanced features in sidebar
-        with st.expander("⚙️ Settings"):
-            # Theme selection
-            theme = st.selectbox(
-                "Theme",
-                ["dark", "light", "auto"],
-                index=["dark", "light", "auto"].index(st.session_state.user_settings.theme)
-            )
-            if theme != st.session_state.user_settings.theme:
-                st.session_state.user_settings.theme = theme
-                save_user_settings(st.session_state.user_settings)
-                st.rerun()
-            
-            # Performance metrics toggle
-            perf_metrics = st.checkbox(
-                "Show performance metrics",
-                value=st.session_state.user_settings.performance_metrics
-            )
-            if perf_metrics != st.session_state.user_settings.performance_metrics:
-                st.session_state.user_settings.performance_metrics = perf_metrics
-                save_user_settings(st.session_state.user_settings)
-            
-            # Keyboard shortcuts toggle
-            keyboard_shortcuts = st.checkbox(
-                "Enable keyboard shortcuts",
-                value=st.session_state.user_settings.keyboard_shortcuts
-            )
-            if keyboard_shortcuts != st.session_state.user_settings.keyboard_shortcuts:
-                st.session_state.user_settings.keyboard_shortcuts = keyboard_shortcuts
-                save_user_settings(st.session_state.user_settings)
-            
-            # Favorites management
-            if st.session_state.user_settings.favorites:
-                st.write("**Favorites:**")
-                for fav in st.session_state.user_settings.favorites:
-                    col1, col2 = st.columns([3, 1])
-                    with col1:
-                        st.write(f"• {fav}")
-                    with col2:
-                        if st.button("🗑️", key=f"remove_fav_{fav}"):
-                            st.session_state.user_settings.favorites.remove(fav)
-                            save_user_settings(st.session_state.user_settings)
-                            st.rerun()
-            
-            # Export preset management
-            if st.session_state.user_settings.export_presets:
-                st.write("**Export Presets:**")
-                for preset_name in st.session_state.user_settings.export_presets.keys():
-                    col1, col2 = st.columns([3, 1])
-                    with col1:
-                        st.write(f"• {preset_name}")
-                    with col2:
-                        if st.button("🗑️", key=f"remove_preset_{preset_name}"):
-                            del st.session_state.user_settings.export_presets[preset_name]
-                            save_user_settings(st.session_state.user_settings)
-                            st.rerun()
-
-        # API operations
-        st.markdown("### 🔌 API Operations")
-        api_endpoint = st.selectbox(
-            "Select Operation",
-            options=list(API_OPERATIONS.keys()),
-            key="api_endpoint_selector",
-            label_visibility="collapsed",
-        )
+        if st.button("Sync Pending", use_container_width=True, help="Fetches the latest data for RMAs currently in 'Pending' status.", key="btn_sync_pending"):
+            with st.spinner("Syncing pending RMAs..."):
+                st.cache_data.clear()
+            st.rerun()
         
-        operation = API_OPERATIONS.get(api_endpoint, {})
-        if operation.get("requires_context"):
-            context = st.text_input("RMA ID", placeholder="Enter ID...", key="api_context_input")
-            if st.button("⚡ Execute", key="api_execute_btn_ctx", use_container_width=True):
-                execute_api_operation(api_endpoint, context)
-        else:
-            if st.button("⚡ Execute", key="api_execute_btn", use_container_width=True):
-                execute_api_operation(api_endpoint)
+        if st.button("Sync Updates", use_container_width=True, help="Fetches only the RMAs that have been updated since the last sync.", key="btn_sync_updates"):
+            with st.spinner("Syncing RMA updates..."):
+                # This will trigger an incremental sync in fetch_and_cache_data
+                st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
+            st.rerun()
 
-        # Save current filter as preset
-        if st.session_state.active_filters:
-            preset_name = st.text_input("Preset name", placeholder="Enter preset name...")
-            if st.button("💾 Save as Preset", use_container_width=True):
-                if preset_name:
-                    st.session_state.user_settings.export_presets[preset_name] = {
-                        "filters": list(st.session_state.active_filters),
-                        "timestamp": datetime.now().isoformat()
-                    }
-                    save_user_settings(st.session_state.user_settings)
-                    st.success(f"Preset '{preset_name}' saved!")
-                    st.rerun()
+        if st.button("🚚 Fetch latest courier status", use_container_width=True, help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs."):
+            if st.session_state.rma_df is not None and not st.session_state.rma_df.empty:
+                with st.spinner("Re-scraping all courier statuses..."):
+                    # This new function does the work without calling ReturnGo
+                    updated_df = force_courier_status_refresh(st.session_state.rma_df)
+                    st.session_state.rma_df = updated_df
+                append_ops_log("Courier status refresh complete.")
+                st.rerun()
+            else:
+                st.warning("No data loaded to refresh. Please do a full refresh first.")
 
-        st.markdown("<div class='schema-log-title'>Database Schema</div>", unsafe_allow_html=True)
-        schema_log_entries = st.session_state.get("schema_log", [])
-        schema_log_text = "\n".join(schema_log_entries) if schema_log_entries else "No schema checks yet."
-        st.markdown(
-            f"<div class='schema-log-box'><pre>{html.escape(schema_log_text)}</pre></div>",
-            unsafe_allow_html=True,
-        )
-
-        st.markdown("<div class='ops-log-title'>Activity Log</div>", unsafe_allow_html=True)
-        ops_log_entries = st.session_state.get("ops_log", [])
-        ops_log_text = "\n".join(ops_log_entries) if ops_log_entries else "No activity yet."
-        st.markdown(
-            f"<div class='ops-log-box'><pre>{html.escape(ops_log_text)}</pre></div>",
-            unsafe_allow_html=True,
-        )
-
-        # Keyboard shortcuts helper
-        render_keyboard_shortcuts_helper()
-
-    # ==========================================
-    # 8. STATE - This section is now inside main()
-    # ==========================================
-
-    filter_migration = {
-        "Pending": "Pending Requests",
-        "Approved": "Approved - Submitted",
-    }
-    active: Set[str] = st.session_state.active_filters
-    migrated = set()
-    for old_name in active:
-        migrated.add(filter_migration.get(old_name, old_name))
-    valid_filters = set(FILTERS.keys())
-    migrated = {name for name in migrated if name in valid_filters}
-    if migrated != active:
-        st.session_state.active_filters = migrated
-        logger.info("Migrated filters: %s -> %s", active, migrated)
-
-    if st.session_state.get("show_toast"):
-        append_ops_log("✅ Updated!", level="info")
-        st.session_state["show_toast"] = False
-
-    if RATE_LIMIT_HIT.is_set():
-        st.warning(
-            "ReturnGO rate limit reached (429). Sync is slowing down and retrying. "
-            "If this happens often, sync less frequently or request a higher quota key."
-        )
-        RATE_LIMIT_HIT.clear()
-
-    # ==========================================
-    # 10. HEADER
-    # ==========================================
-    header_left, header_right = st.columns([8, 1], vertical_alignment="center")
-    with header_left:
-        st.markdown("<div class='title-wrap'>", unsafe_allow_html=True)
-        st.title("Levi's ReturnGO Ops Dashboard")
+        st.markdown("---")
+        
+        # Shutdown button
+        if st.button("Shutdown", key="shutdown_btn", help="Disconnects the session and stops processing.", use_container_width=True, type="primary"):
+            st.session_state.disconnected = True
+            st.rerun()
+        st.markdown("---")
+        
+        # Performance metrics in one line
+        perf_metrics = st.session_state.performance_metrics
+        avg_resp = f"{perf_metrics.avg_response_time:.2f}s" if perf_metrics.avg_response_time else "N/A"
+        last_sync = f"{perf_metrics.last_sync_duration:.2f}s" if perf_metrics.last_sync_duration else "N/A"
+        cache_rate = f"{perf_metrics.cache_hit_rate:.1f}%" if perf_metrics.cache_hit_rate else "N/A"
+        api_calls = len(perf_metrics.api_call_times)
+        
         st.markdown(
             f"""
-            <div class="subtitle-bar">
-                <span class="subtitle-dot"></span>
-                <span><b>CONNECTED TO:</b> {STORE_URL.upper()}</span>
-                <span style="opacity:.45">|</span>
-                <span><b>CACHE:</b> {CACHE_EXPIRY_HOURS}h</span>
-                <span style="opacity:.45">|</span>
-                <span><b>THEME:</b> {st.session_state.user_settings.theme.title()}</span>
+            <div class='perf-metrics'>
+                <div class='perf-metric'>
+                    <div class='value'>{avg_resp}</div>
+                    <div class='label'>Avg Response</div>
+                </div>
+                <div class='perf-metric'>
+                    <div class='value'>{last_sync}</div>
+                    <div class='label'>Last Sync</div>
+                </div>
+                <div class='perf-metric'>
+                    <div class='value'>{cache_rate}</div>
+                    <div class='label'>Cache Hit</div>
+                </div>
+                <div class='perf-metric'>
+                    <div class='value'>{api_calls}</div>
+                    <div class='label'>API Calls</div>
+                </div>
             </div>
             """,
-            unsafe_allow_html=True,
+            unsafe_allow_html=True
         )
-        st.markdown("</div>", unsafe_allow_html=True)
-    with header_right:
-        if st.button("⏻", key="disconnect_btn", help="Disconnect database and API sessions"):
-            append_ops_log("Session disconnected. Awaiting login.", level="warning")
-            st.session_state.disconnected = True
-
-    st.write("")
-
-    if st.session_state.get("disconnected"):
-        st.markdown(
-            """
-            <div class="disconnect-overlay">
-              <div class="disconnect-card">
-                <h2>Session disconnected</h2>
-                <p>Please login again to reconnect the database and API.</p>
-                <div id="reconnect-slot"></div>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        reconnect_clicked = st.button("Login again", key="reconnect_btn")
-        components.html(
-            """
-            <script>
-              const slot = window.parent.document.querySelector('#reconnect-slot');
-              const buttons = window.parent.document.querySelectorAll('button');
-              buttons.forEach((button) => {
-                if (button.textContent && button.textContent.trim() === 'Login again') {
-                  const wrapper = button.closest('[data-testid="stButton"]');
-                  if (wrapper && slot) slot.appendChild(wrapper);
-                }
-              });
-            </script>
-            """,
-            height=0,
-        )
-        if reconnect_clicked:
-            st.session_state.disconnected = False
-            append_ops_log("✅ Reconnected. Ready to resume.", level="info")
-            st.rerun()
-        st.stop()
-
-    # ==========================================
-    # 11. LOAD + PROCESS OPEN RMAs
-    # ==========================================
-    raw_data = load_open_rmas(st.session_state.cache_version)
-    processed_rows = []
-    
-    counts = {
-        "PendingRequests": 0,
-        "ApprovedSubmitted": 0,
-        "ApprovedInTransit": 0,
-        "Received": 0,
-        "NoTracking": 0,
-        "Flagged": 0,
-        "CourierCancelled": 0,
-        "ApprovedDelivered": 0,
-        "ResolutionActioned": 0,
-        "NoResolutionActioned": 0,
-    }
-    failure_counts = {
-        "refund_failure": 0,
-        "upload_failed": 0,
-        "shipment_failure": 0,
-    }
-
-    search_query = st.session_state.get("search_query_input", "")
-    search_query_lower = search_query.lower().strip()
-    search_active = bool(search_query_lower)
-    today: date = datetime.now().date()
-    rmas_needing_courier_refresh = []
-    
-    for rma in raw_data:
-        summary = rma.get("rmaSummary", {}) or {}
-        shipments = rma.get("shipments", []) or []
-        comments = rma.get("comments", []) or []
-
-        status = summary.get("status", "Unknown")
-        rma_id = summary.get("rmaId", "N/A")
-        order_name = summary.get("order_name", summary.get("orderName", "N/A"))
-
-        track_nums = [s.get("trackingNumber") for s in shipments if s.get("trackingNumber")]
-        track_str = ", ".join(track_nums) if track_nums else ""
-        shipment_id = shipments[0].get("shipmentId") if shipments else None
-
-        local_tracking_status = rma.get("_local_courier_status") or "Unknown"
-        local_tracking_status_display = format_tracking_status_with_icon(local_tracking_status)
-        local_tracking_status_lower = local_tracking_status.lower()
-        track_link_url = f"https://portal.thecourierguy.co.za/track?ref={track_nums[0]}" if track_nums else ""
-
-        requested_iso = get_event_date_iso(rma, "RMA_CREATED") or (summary.get("createdAt") or "")
-        approved_iso = get_event_date_iso(rma, "RMA_APPROVED")
-        received_iso = get_received_date_iso(rma)
-        resolution_type = get_resolution_type(rma)
-        is_nt: bool = not track_nums
-        req_dt = pd.to_datetime(requested_iso) if requested_iso else None
-        is_fg = (
-            status == "Pending" and isinstance(req_dt, datetime) and (today - req_dt.date()).days >= 7
-        )
-
-        comment_texts = [(c.get("htmlText", "") or "") for c in comments]
-        comment_texts_lower = [c.lower() for c in comment_texts]
-        is_cc = "courier cancelled" in local_tracking_status_lower
-        is_ad = status == "Approved" and "delivered" in local_tracking_status_lower
-        actioned: bool = is_resolution_actioned(rma, comment_texts_lower)
-        actioned_label = resolution_actioned_label(rma)
-        is_ra = (actioned_label != "No") and is_ad
-        is_nra = (status == "Received") and (not actioned)
-        is_tracking_updated = "Yes" if has_tracking_update_comment(comment_texts) else "No"
-        has_refund_failure, has_upload_failed, has_shipment_failure, failures = failure_flags(
-            comment_texts_lower,
-            status=status,
-            approved_iso=str(approved_iso) if approved_iso else "",
-            has_tracking=bool(track_nums),
-        )
-
-        if track_nums and should_refresh_courier(rma):
-            rmas_needing_courier_refresh.append((rma_id, rma, requested_iso, status))
-
-        if has_refund_failure:
-            failure_counts["refund_failure"] += 1
-        if has_upload_failed:
-            failure_counts["upload_failed"] += 1
-        if has_shipment_failure:
-            failure_counts["shipment_failure"] += 1
-
-        if not search_active or (
-            search_query_lower in str(rma_id).lower()
-            or search_query_lower in str(order_name).lower()
-            or search_query_lower in str(track_str).lower()
-        ):
-            processed_rows.append(
-                {
-                    "No": "",
-                    "RMA ID": f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={rma_id}",
-                    "Order": order_name,
-                    "Current Status": status,
-                    "Tracking Number": track_link_url,
-                    "Tracking Status": local_tracking_status_display,
-                    "Requested date": str(requested_iso)[:10] if requested_iso else "N/A",
-                    "Approved date": str(approved_iso)[:10] if approved_iso else "N/A",
-                    "Received date": str(received_iso)[:10] if received_iso else "N/A",
-                    "Days since requested": days_since(str(requested_iso)[:10] if requested_iso else "N/A", today=today),
-                    "resolutionType": resolution_type if resolution_type else "N/A",
-                    "Resolution actioned": actioned_label,
-                    "Is_tracking_updated": is_tracking_updated,
-                    "failures": failures,
-                    "has_refund_failure": has_refund_failure,
-                    "has_upload_failed": has_upload_failed,
-                    "has_shipment_failure": has_shipment_failure,
-                    "DisplayTrack": track_str,
-                    "shipment_id": shipment_id,
-                    "full_data": rma,
-                    "_rma_id_text": rma_id,
-                    "is_nt": is_nt,
-                    "is_fg": is_fg,
-                    "is_cc": is_cc,
-                    "is_ad": is_ad,
-                    "is_ra": is_ra,
-                    "is_nra": is_nra,
-                }
-            )
-
-    df_view = pd.DataFrame(processed_rows)
-    update_data_table_log(processed_rows)
-
-    for filter_name, cfg in FILTERS.items():
-        count_key = cfg["count_key"]
-        fn: FilterFn = cfg["fn"]
-        if df_view.empty:
-            counts[count_key] = 0
+        
+        st.markdown("---")
+        st.markdown("---")
+        
+        # Activity log in terminal-style box
+        st.subheader("📋 Activity Log")
+        st.markdown("<div class='activity-log'>", unsafe_allow_html=True)
+        if st.session_state.ops_log:
+            log_text = "\n".join(st.session_state.ops_log[-20:])
+            st.markdown(f"<pre style='margin: 0; white-space: pre-wrap;'>{html.escape(log_text)}</pre>", unsafe_allow_html=True)
         else:
-            try:
-                mask = fn(df_view)
-                counts[count_key] = int(mask.sum())
-            except Exception as exc:
-                logger.error("Error calculating count for %s: %s", filter_name, exc)
-                counts[count_key] = 0
+            st.markdown("<pre style='margin: 0;'>No activity logged yet.</pre>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
 
-    if rmas_needing_courier_refresh:
-        def refresh_courier_batch():
-            for rma_id, rma_payload, requested_iso, status in rmas_needing_courier_refresh:
-                try:
-                    courier_status, courier_checked = maybe_refresh_courier(rma_payload)
-                    if courier_status:
-                        upsert_rma(
-                            rma_id=str(rma_id),
-                            status=status,
-                            created_at=requested_iso or "",
-                            payload=rma_payload,
-                            courier_status=courier_status,
-                            courier_checked_iso=courier_checked,
-                        )
-                except Exception as exc:
-                    logger.warning("Background courier refresh failed for %s: %s", rma_id, exc)
+    # Main content area
+    if st.session_state.rma_df is None:
+        st.session_state.rma_df = fetch_and_cache_data()
+    
+    df_raw = st.session_state.rma_df
 
-        refresh_thread = threading.Thread(target=refresh_courier_batch, daemon=True)
-        refresh_thread.start()
-        if len(rmas_needing_courier_refresh) > 5:
-            append_ops_log(
-                f"🔄 Refreshing {len(rmas_needing_courier_refresh)} courier statuses in background..."
-            )
+    df_enriched = enrich_rma_dataframe(df_raw)
+    counts = compute_counts(df_enriched)
 
-    st.divider()
-
-    # ==========================================
-    # ENHANCED COMMAND CENTER
-    # ==========================================
-    st.markdown("### 📊 Enhanced Command Center")
+    # REQUESTED TIMELINE GRAPH
+    st.markdown("---")
+    st.markdown("### 📅 Requested Timeline")
     
-    # Bulk actions bar
-    render_bulk_actions()
-    
-    # Performance metrics
-    render_performance_metrics()
-    
-    # Export presets
-    render_export_presets()
-    
-    # Summary bar
-    render_summary_bar()
-    
-    # Favorites toggle
-    col1, col2 = st.columns([1, 4])
-    with col1:
-        show_favs = st.checkbox("★ Favorites Only", value=st.session_state.show_favorites)
-        if show_favs != st.session_state.show_favorites:
-            st.session_state.show_favorites = show_favs
-            st.rerun()
-    
-    # Enhanced grid layout
-    st.markdown('<div class="command-grid">', unsafe_allow_html=True)
-    
-    # Filter tiles to show
-    if st.session_state.show_favorites:
-        tiles_to_show = [(name, FILTERS[name]) for name in st.session_state.user_settings.favorites if name in FILTERS]
+    # Filter for active statuses (Total Open RMAs)
+    if not df_enriched.empty and "requested_date" in df_enriched.columns and "status" in df_enriched.columns:
+        timeline_df = df_enriched[df_enriched["status"].isin(ACTIVE_STATUSES)].copy()
+        timeline_df["_req_date_parsed"] = pd.to_datetime(timeline_df["requested_date"], errors="coerce")
+        timeline_df = timeline_df.dropna(subset=["_req_date_parsed"])
+        
+        if not timeline_df.empty:
+            date_counts = (timeline_df.groupby(timeline_df["_req_date_parsed"].dt.date) # type: ignore
+                           .size()
+                           .reset_index(name="Count"))
+            date_counts.columns = ["Date", "Count"]
+            
+            if not date_counts.empty:
+                st.line_chart(date_counts.set_index("Date"), height=300)
+        else:
+            st.info("No valid requested dates found for charting.")
     else:
-        tiles_to_show = list(FILTERS.items())
-    
-    # Create columns for the grid
-    num_cols = 3 if len(tiles_to_show) > 6 else 2
-    cols = st.columns(num_cols)
-    
-    for i, (name, cfg) in enumerate(tiles_to_show):
-        col_idx = i % num_cols
-        render_enhanced_tile(
-            cols[col_idx], 
-            name, 
-            cfg["scope"], 
-            name.upper().replace(" - ", " > "), 
-            cfg["icon"]
-        )
-    
-    st.markdown('</div>', unsafe_allow_html=True)
-    
-    st.write("")
+        st.info("No data available for Requested Timeline")
 
-    # ==========================================
-    # 14. SEARCH + VIEW ALL + FILTER BAR
-    # ==========================================
-    sc1, sc2, sc3 = st.columns([8, 1, 1], vertical_alignment="center")
+    # RMA Command Center
+    st.markdown("---")
+    st.markdown("### 📊 RMA Command Center")
+
+    # RMA Details section
+    st.markdown("#### RMA Details")
+    
+    # Create metric cards in grid layout
+    metric_cols = st.columns(4)
+    
+    render_metric_card(metric_cols[0], "Total Open", "Total Open", "All", "Shows all open RMAs.")
+    render_metric_card(metric_cols[1], "Pending", "Pending", "Pending Requests", "Filters for RMAs with 'Pending' status.")
+    render_metric_card(metric_cols[2], "In Transit", "In Transit", "In Transit", "Filters for RMAs currently in transit.")
+    render_metric_card(metric_cols[3], "Received", "Received", "Received", "Filters for RMAs marked as 'Received'.")
+
+    # Additional metric cards
+    st.markdown("---")
+    
+    metric_cols2 = st.columns(4)
+
+    render_metric_card(metric_cols2[0], "Issues", "Issues", "Issues", "Filters for RMAs with identified issues (e.g., No Tracking, Flagged).")
+    render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.")
+    render_metric_card(metric_cols2[2], "Approved > Submitted", "Submitted", "Approved > Submitted", "Approved RMAs with 'Submitted to Courier' status.")
+    render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.")
+
+    # Third row
+    metric_cols3 = st.columns(4)
+    
+    render_metric_card(metric_cols3[0], "Courier Cancelled", "Courier Cancelled", "Courier Cancelled", "Shipments cancelled by the courier.")
+    render_metric_card(metric_cols3[1], "No Tracking", "No Tracking", "No Tracking", "Approved/Received RMAs missing a tracking number.")
+    render_metric_card(metric_cols3[2], "Resolution Actioned", "Resolution Actioned", "Resolution Actioned", "RMAs where a refund or exchange has been processed.")
+    render_metric_card(metric_cols3[3], "No Resolution Actioned", "No Resolution Actioned", "No Resolution Actioned", "Received RMAs awaiting a resolution action.")
+
+        # Search bar and View All button
+    st.markdown("---")
+    sc1, sc3 = st.columns([8, 2], vertical_alignment="center")
     with sc1:
         st.text_input(
             "Search",
@@ -3132,205 +1909,54 @@ def main():
             label_visibility="collapsed",
             key="search_query_input",
         )
-    with sc2:
-        pass
     with sc3:
-        if st.button("📋 View All", width="stretch"):
-            st.session_state.active_filters = set()
+        if st.button("📋 Clear All Filters", use_container_width=True, type="secondary"):
+            clear_all_filters()
             st.rerun()
 
-    # Extra filter bar
-    with st.expander("Additional filters", expanded=True):
-        c1, c2, c3, c4, c5, c6 = st.columns([2, 2, 2, 2, 3, 1], vertical_alignment="center")
-
-        def multi_select_with_state(label: str, options: list, key: str):
-            old = st.session_state.get(key, [])
-            selections = [x for x in old if x in options]
-            if selections != old:
-                st.session_state[key] = selections
-            return st.multiselect(label, options=options, key=key)
-
+    # Additional filters expander
+    with st.expander("Additional filters", expanded=False):
+        c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 2, 2], vertical_alignment="center")
+        
         with c1:
-            multi_select_with_state("Status", ACTIVE_STATUSES, "status_multi")
+            st.multiselect("Status", options=ACTIVE_STATUSES, key="status_multi")
+        
         with c2:
             res_opts = []
-            if not df_view.empty and "resolutionType" in df_view.columns:
-                res_opts = sorted(
-                    [x for x in df_view["resolutionType"].dropna().unique().tolist() if x and x != "N/A"]
-                )
-            multi_select_with_state("Resolution type", res_opts, "res_multi")
+            if not df_enriched.empty and "resolution_type" in df_enriched.columns:
+                res_opts = sorted([
+                    x for x in df_enriched["resolution_type"].dropna().unique().tolist() 
+                    if x and x != "-"
+                ])
+            st.multiselect("Resolution type", options=res_opts, key="res_multi")
+        
         with c3:
-            multi_select_with_state("Resolution actioned", ["Yes", "No"], "actioned_multi")
+            st.multiselect("Resolution actioned", options=["Yes", "No"], key="actioned_multi")
+        
         with c4:
-            tracking_opts = [
-                format_tracking_status_with_icon(status) for status in COURIER_STATUS_OPTIONS
-            ]
+            st.multiselect("Tracking Status", options=COURIER_STATUS_OPTIONS, key="tracking_multi")
+        
         with c5:
-            req_dates = []
-            if not df_view.empty and "Requested date" in df_view.columns:
-                req_dates = sorted(
-                    [d for d in df_view["Requested date"].dropna().astype(str).unique().tolist() if d and d != "N/A"],
-                    reverse=True,
-                )
-        with c6:
-            st.button("🧼 Clear filters", width="stretch", on_click=clear_all_filters)
+            if st.button("🧼 Clear filters", use_container_width=True, type="secondary"):
+                clear_all_filters()
+                st.rerun()
 
-        st.markdown("**Failure filters**")
-        f1, f2, f3, _ = st.columns([1.3, 1.3, 1.3, 3], vertical_alignment="center")
-        with f1:
-            st.checkbox(
-                f"refund_failure ({failure_counts['refund_failure']})",
-                key="failure_refund",
-            )
-        with f2:
-            st.checkbox(
-                f"upload_failed ({failure_counts['upload_failed']})",
-                key="failure_upload",
-            )
-        with f3:
-            st.checkbox(
-                f"shipment_failure ({failure_counts['shipment_failure']})",
-                key="failure_shipment",
-            )
-
-    st.divider()
-
-    # ==========================================
-    # 15. TABLE VIEW
-    # ==========================================
-    if df_view.empty:
-        st.warning("Database empty. Click 'Fetch from ReturnGo API' to start.")
-        st.stop()
-
-    display_df = df_view[current_filter_mask(df_view)].copy()
-    if len(st.session_state.active_filters) > 1:
-        display_df = deduplicate_filtered_rmas(display_df)
-
-    # Apply extra filters (AND logic)
-    status_multi = st.session_state.get("status_multi", [])
-    res_multi = st.session_state.get("res_multi", [])
-    actioned_multi = st.session_state.get("actioned_multi", [])
-    tracking_status_multi = st.session_state.get("tracking_status_multi", [])
-    req_dates_selected = st.session_state.get("req_dates_selected", [])
-    failure_selected = [
-        label
-        for label, key in (
-                ("refund_failure", "failure_refund"),
-            ("upload_failed", "failure_upload"),
-            ("shipment_failure", "failure_shipment"),
-        )
-        if st.session_state.get(key)
-    ]
-
-    if status_multi:
-        display_df = display_df[display_df["Current Status"].isin(status_multi)]
-    if res_multi:
-        display_df = display_df[display_df["resolutionType"].isin(res_multi)]
-    if actioned_multi:
-        actioned_set: Set[str] = set(actioned_multi)
-        if actioned_set == {"Yes"}:
-            display_df = display_df[display_df["Resolution actioned"] != "No"]
-        elif actioned_set == {"No"}:
-            display_df = display_df[display_df["Resolution actioned"] == "No"]
-    if tracking_status_multi:
-        display_df = display_df[display_df["Tracking Status"].isin(tracking_status_multi)]
-    if req_dates_selected:
-        display_df = display_df[display_df["Requested date"].isin(req_dates_selected)]
-    if failure_selected:
-        failure_mask = pd.Series(False, index=display_df.index)
-        if st.session_state.get("failure_refund"):
-            failure_mask |= display_df["has_refund_failure"]
-        if st.session_state.get("failure_upload"):
-            failure_mask |= display_df["has_upload_failed"]
-        if st.session_state.get("failure_shipment"):
-            failure_mask |= display_df["has_shipment_failure"]
-        display_df = display_df[failure_mask]
-
-    if display_df.empty:
-        st.info("No matching records found.")
-        st.stop()
+    # Data table
+    st.markdown("---")
+    st.subheader("RMA Data Table")
     
-    if "Requested date" not in display_df.columns:
-        logger.error("KeyError: 'Requested date' column missing from display_df. Columns: %s", display_df.columns.tolist())
-        st.error("Internal error: 'Requested date' column is missing from the data table. Please try syncing again.")
-        st.stop()
+    # Show active filter
+    if st.session_state.active_filters:
+        st.info(f"Active Filters: **{', '.join(st.session_state.active_filters)}**")
+        if st.button("Clear Filter"):
+            clear_all_filters()
+            st.rerun()
 
-    display_df = display_df.sort_values(by="Requested date", ascending=False).reset_index(drop=True)
-    display_df["No"] = (display_df.index + 1).astype(str)
-
-    @st.dialog("Data table log")
-    def show_data_table_log():
-        logs = st.session_state.get("data_table_log", [])
-        if not logs:
-            st.info("No edits recorded yet.")
-        else:
-            for entry in logs:
-                st.markdown(f"- {entry}")
-
-    @st.dialog("RMA Actions")
-    def show_rma_actions_dialog(row: pd.Series):
-        rma_url = row.get("RMA ID", "")
-        rma_id_text = row.get("_rma_id_text", "")
-        shipment_id = row.get("shipment_id")
-        track_existing = row.get("DisplayTrack", "")
-
-        tab1, tab2 = st.tabs(["Update tracking", "View timeline"])
-
-        with tab1:
-            st.markdown(f"### RMA `{rma_id_text}`")
-            if rma_url:
-                st.markdown(f"[Open in ReturnGO]({rma_url})")
-
-            with st.form("upd_track_form", clear_on_submit=False):
-                new_track = st.text_input("Tracking number", value=track_existing)
-                submitted = st.form_submit_button("Save changes")
-                if submitted:
-                    if not shipment_id:
-                        st.error("No Shipment ID available for this RMA.")
-                    else:
-                        new_track_value = new_track.strip() if new_track else ""
-                        ok, msg = push_tracking_update(rma_id_text, shipment_id, new_track_value)
-                        if ok:
-                            if new_track_value != track_existing:
-                                comment_payload = tracking_update_comment(track_existing, new_track_value)
-                                push_comment_update(rma_id_text, comment_payload)
-                            st.success("Tracking updated.")
-                            time.sleep(0.2)
-                            perform_sync(["Approved", "Received"])
-                        else:
-                            st.error(msg)
-
-        with tab2:
-            st.markdown(f"### Timeline for `{rma_id_text}`")
-
-            with st.expander("➕ Add comment", expanded=False):
-                with st.form("add_comment_form", clear_on_submit=True):
-                    comment_text = st.text_area("New internal note")
-                    if st.form_submit_button("Post comment"):
-                        comment = (comment_text or "").strip()
-                        if not comment:
-                            st.error("Comment cannot be empty.")
-                        else:
-                            ok, msg = push_comment_update(rma_id_text, comment)
-                            if ok:
-                                st.success("Comment posted.")
-                                time.sleep(0.2)
-                                perform_sync(["Approved", "Received"])
-                            else:
-                                st.error(msg)
-
-            full: Dict[str, Any] = row.get("full_data", {}) or {}
-            timeline = full.get("comments", []) or []
-            if not timeline:
-                st.info("No timeline events found.")
-            else:
-                for t in timeline:
-                    d_str = (t.get("datetime", "") or "")[:16].replace("T", " ")
-                    trig = t.get("triggeredBy", "System") or "System"
-                    txt = t.get("htmlText", "") or ""
-                    st.markdown(f"**{d_str}** | `{trig}`\n> {txt}")
-                    st.divider()
-
+    # Apply both main filter and additional filters
+    df_filtered = apply_filters(df_enriched)
+    df_filtered = apply_additional_filters(df_filtered)
+    
+    # Display columns - UPDATED WITH NEW COLUMNS
     display_cols = [
         "No",
         "RMA ID",
@@ -3341,30 +1967,89 @@ def main():
         "Requested date",
         "Approved date",
         "Received date",
-        "Days since requested",
+        "Days since requested", # This will be an integer
+        "Last RMA Update",
         "resolutionType",
+        "Days since credit",      # MOVED & will be an integer
         "Resolution actioned",
-        "Is_tracking_updated",
+        "Is Tracking Updated",
         "failures",
     ]
 
+    if not df_filtered.empty:
+        display_df = df_filtered.copy()
+        display_df.insert(0, "No", range(1, len(display_df) + 1))
+        
+        # Rename columns for display - UPDATED WITH NEW COLUMNS
+        display_df = display_df.rename(columns={
+            "rma_id": "RMA ID",
+            "order_name": "Order",
+            "status": "Current Status",
+            "tracking_number": "Tracking Number",
+            "tracking_status": "Tracking Status",
+            "requested_date": "Requested date",
+            "approved_date": "Approved date",
+            "received_date": "Received date",
+            "days_since_requested": "Days since requested",
+            "days_since_credit": "Days since credit",      # MOVED
+            "last_rma_update": "Last RMA Update",
+            "resolution_type": "resolutionType",
+            "is_tracking_updated": "Is Tracking Updated",
+            "resolution_actioned": "Resolution actioned",
+        })
+        
+        # Format dates
+        for col in ["Requested date", "Approved date", "Received date"]:
+            if col in display_df.columns:
+                display_df[col] = display_df[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
+        
+        # Add placeholder columns if missing
+        if "Is Tracking Updated" not in display_df.columns:
+            display_df["Is Tracking Updated"] = "-"
+        
+        # Create RMA ID links
+        display_df["RMA ID"] = display_df["RMA ID"].apply(
+            lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-"
+        )
+        
+        # Create tracking links - using the new function that handles the update indicator
+        display_df["Tracking Number"] = display_df["Tracking Number"].apply(create_tracking_url)
+        
+        render_data_table(display_df, display_cols)
+    else:
+        st.warning("No RMAs match the current filter.")
+
+
+def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
+    """Renders the main data table with all interactions."""
+    
+    # UPDATED base_column_config with new columns
     base_column_config = {
         "No": st.column_config.TextColumn("No"),
         "RMA ID": st.column_config.LinkColumn(
             "RMA ID",
-            display_text=r"rmaid=([^&]+)",
+            display_text=r"rmaid=([^&]*)",
         ),
         "Order": st.column_config.TextColumn("Order"),
         "Current Status": st.column_config.TextColumn("Current Status"),
-        "Tracking Number": st.column_config.LinkColumn("Tracking Number", display_text=r"ref=(.*)"),
+        "Tracking Number": st.column_config.LinkColumn("Tracking Number", 
+            display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator
+            help="Click to track on The Courier Guy portal. ↻ indicates tracking was updated"),
         "Tracking Status": st.column_config.TextColumn("Tracking Status"),
         "Requested date": st.column_config.TextColumn("Requested date"),
         "Approved date": st.column_config.TextColumn("Approved date"),
         "Received date": st.column_config.TextColumn("Received date"),
-        "Days since requested": st.column_config.TextColumn("Days since requested"),
+        "Days since requested": st.column_config.NumberColumn("Days since requested", 
+            help="Number of days since the RMA was requested.",
+            format="%d"),
+        "Days since credit": st.column_config.NumberColumn("Days since credit", 
+            help="Number of days since credit/refund was issued.",
+            format="%d"),
+        "Last RMA Update": st.column_config.TextColumn("Last RMA Update",
+            help="Most recent comment from RMA timeline in format: dd-mm-yy hh:mm - [comment]"),  # NEW COLUMN
         "resolutionType": st.column_config.TextColumn("resolutionType"),
         "Resolution actioned": st.column_config.TextColumn("Resolution actioned"),
-        "Is_tracking_updated": st.column_config.TextColumn("Is_tracking_updated"),
+        "Is Tracking Updated": st.column_config.TextColumn("Is Tracking Updated"),
         "failures": st.column_config.TextColumn("failures"),
     }
 
@@ -3381,8 +2066,8 @@ def main():
         return "large"
 
     link_column_configs = {
-        "RMA ID": {"display_text": r"rmaid=([^&]+)"},
-        "Tracking Number": {"display_text": r"ref=(.*)"},
+        "RMA ID": {"display_text": r"rmaid=([^&]*)"},
+        "Tracking Number": {"display_text": r"(OPT-[^↻\s]*)"},  # Updated to handle update indicator
     }
 
     if st.session_state.get("table_autosize"):
@@ -3404,11 +2089,17 @@ def main():
         column_config = base_column_config
 
     total_rows = len(table_df)
-    tsv_rows = [display_cols] + table_df.astype(str).values.tolist()
-    tsv_text = "\n".join(["\t".join(row) for row in tsv_rows])
-    action_left, _ = st.columns([3, 5], vertical_alignment="center")
-    with action_left:
-        st.markdown("<div class='table-actions-left'>", unsafe_allow_html=True)
+    
+    # Rows count
+    st.markdown(
+        f"<div class='rows-count'>Rows in table: <span class='value'>{total_rows}</span></div>",
+        unsafe_allow_html=True,
+    )
+    
+    # CSV and Autosize buttons
+    st.markdown("<div class='table-actions-left'>", unsafe_allow_html=True)
+    col1, col2, col3 = st.columns([1, 1, 6])
+    with col1:
         csv_payload = table_df.to_csv(index=False)
         st.download_button(
             label="⬇️ CSV",
@@ -3417,31 +2108,26 @@ def main():
             mime="text/csv",
             key="download_table_csv",
         )
+    with col2:
         if st.button("Autosize", key="autosize_btn"):
             st.session_state.table_autosize = not st.session_state.get("table_autosize", False)
-        st.markdown("</div>", unsafe_allow_html=True)
-    count_col, action_col = st.columns([5, 3], vertical_alignment="center")
-    with count_col:
-        st.markdown(
-            f"<div class='rows-count'>Rows in table: <span class='value'>{total_rows}</span></div>",
-            unsafe_allow_html=True,
-        )
-    with action_col:
-        st.markdown("<div class='data-table-actions'>", unsafe_allow_html=True)
-        log_col, copy_col = st.columns([1, 1])
-        with log_col:
-            st.markdown("<div class='data-log-tab'>", unsafe_allow_html=True)
-            if st.button("Data table log", key="btn_data_table_log", width="stretch"):
-                st.session_state["suppress_row_dialog"] = True
-                show_data_table_log()
-            st.markdown("</div>", unsafe_allow_html=True)
-        with copy_col:
-            st.markdown("<div class='copy-all-btn'>", unsafe_allow_html=True)
-            if st.button("📋 Copy all", width="stretch"):
-                st.session_state["copy_all_payload"] = tsv_text
-                st.session_state["suppress_row_dialog"] = True
-            st.markdown("</div>", unsafe_allow_html=True)
-        st.markdown("</div>", unsafe_allow_html=True)
+            st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    # Prepare TSV for copy
+    tsv_rows = [display_cols] + table_df.astype(str).values.tolist()
+    tsv_text = "\n".join(["\t".join(row) for row in tsv_rows])
+    
+    action_col1, action_col2 = st.columns([1, 1])
+    with action_col1:
+        if st.button("Data table log", key="btn_data_table_log", use_container_width=True, type="secondary"):
+            st.session_state["suppress_row_dialog"] = True
+            show_data_table_log()
+    
+    with action_col2:
+        if st.button("📋 Copy all", key="btn_copy_all", use_container_width=True, type="secondary"):
+            st.session_state["copy_all_payload"] = tsv_text
+            st.session_state["suppress_row_dialog"] = True
 
     if st.session_state.get("copy_all_payload"):
         copy_payload = st.session_state.pop("copy_all_payload")
@@ -3476,58 +2162,51 @@ def main():
         )
         append_ops_log("📋 Copied table to clipboard.")
 
-    def highlight_problematic_rows(row: pd.Series):
-        """Applies highlighting to rows based on a set of problem conditions."""
-        highlight = False
+    def dataframe_styler(df: pd.DataFrame):
+        """Applies conditional styling to the dataframe."""
+        style_df = pd.DataFrame('', index=df.index, columns=df.columns)
+        
+        # Yellow highlight for "NO_RESOLUTION" failures
+        no_resolution_mask = df['failures'].str.contains("NO_RESOLUTION", na=False)
+        style_df.loc[no_resolution_mask, :] = 'background-color: rgba(253, 224, 71, 0.4);' # yellow with opacity
 
-        if (row.get("Current Status") in ["Approved", "Received"]) and not row.get("DisplayTrack"):
-            highlight = True
+        # Red highlight for other failures (will override yellow if both are present, e.g., "COURIER_CANCELLED,NO_RESOLUTION")
+        other_failures_mask = df['failures'].str.contains("COURIER_CANCELLED", na=False) | (df['Tracking Status'] == 'No tracking number')
+        style_df.loc[other_failures_mask, :] = 'background-color: rgba(220, 38, 38, 0.35); color: #fee2e2;'
 
-        if row.get("failures"):
-            highlight = True
+        res_actioned_mask = (df['Resolution actioned'] == 'Yes') & (df['Current Status'] == 'Approved')
+        style_df.loc[res_actioned_mask, 'Resolution actioned'] = 'background-color: rgba(253, 224, 71, 0.4);'
 
-        if row.get("is_cc"):
-            highlight = True
+        return style_df
 
-        if row.get("is_fg"):
-            highlight = True
+    # Apply styling
+    # We need the original data for conditions, so we style `display_df` and then select columns.
+    # Create a copy for styling and drop the complex 'json_data' column to prevent Arrow errors.
+    df_for_styling = display_df.copy()
+    if 'json_data' in df_for_styling.columns:
+        df_for_styling = df_for_styling.drop(columns=['json_data'])
+        
+    styled_table = df_for_styling.style.apply(dataframe_styler, axis=None)
 
-        if highlight:
-            return ["background-color: rgba(220, 38, 38, 0.35); color: #fee2e2;"] * len(row)
-
-        return [""] * len(row)
-
-    cols_for_styling = list(
-        dict.fromkeys(display_cols + ["DisplayTrack", "failures", "is_cc", "is_fg"])
-    )
-    styling_df = display_df[cols_for_styling].copy()
-    styled_table = styling_df.style.apply(highlight_problematic_rows, axis=1)
-    cols_to_hide = [col for col in styling_df.columns if col not in display_cols]
-    if cols_to_hide:
-        styled_table = styled_table.hide(cols_to_hide, axis="columns")
-
-    table_key = "rma_table"
+    # The dataframe passed to st.dataframe should have the columns we want to show
+    # This also fixes the ArrowInvalid error by removing the complex 'json_data' column
     sel_event = st.dataframe(
         styled_table,
-        width="stretch",
         height=700,
         hide_index=True,
         column_config=column_config,
         on_select="rerun",
         selection_mode="single-row",
-        key=table_key,
+        column_order=display_cols, # Ensure correct column order
+        key="rma_table",
     )
 
     sel_rows = sel_event.get("selection", {}).get("rows", []) if isinstance(sel_event, dict) else []
     if sel_rows:
-        if st.session_state.pop("suppress_row_dialog", False):
-            table_state = st.session_state.get(table_key, {})
-            if isinstance(table_state, dict):
-                table_state["selection"] = {"rows": []}
-                st.session_state[table_key] = table_state
-        else:
+        if not st.session_state.pop("suppress_row_dialog", False):
             idx = int(sel_rows[0])
             show_rma_actions_dialog(display_df.iloc[idx])
+
 
     try:
         remaining = RATE_LIMIT_INFO.get("remaining")
