@@ -650,6 +650,38 @@ def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List
             
     return all_inbounds
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_inbound_events(inbound_id: int) -> List[dict]:
+    """
+    Retrieves events for a specific inbound from the ParcelNinja API.
+    """
+    if not inbound_id:
+        return []
+
+    username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
+    password = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
+
+    auth_str = f"{username}:{password}"
+    encoded_auth_str = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
+
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Basic {encoded_auth_str}"
+    }
+
+    url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id}/events"
+    
+    try:
+        response = requests.get(url, headers=headers)
+        response.raise_for_status()
+        return response.json()
+    except requests.exceptions.HTTPError as http_err:
+        logger.error(f"HTTP error for inbound {inbound_id} events: {http_err}")
+        return []
+    except Exception as err:
+        logger.error(f"Error fetching events for inbound {inbound_id}: {err}")
+        return []
+
 # ==========================================
 # 6. DATA FETCHING AND CACHING
 # ==========================================
@@ -1151,7 +1183,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         return any("flag" in str(c.get("htmlText", "")).lower() for c in comments)
     df["is_flagged"] = df["json_data"].apply(check_for_flagged_comment)
 
-    # NEW LOGIC FOR CLIENT ID
+    # NEW LOGIC FOR CLIENT ID AND INBOUND STATUS
     min_approved_date = df["approved_date"].min()
     max_approved_date = df["approved_date"].max()
 
@@ -1167,28 +1199,52 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     create_date = datetime.strptime(create_date_str, "%Y%m%d%H%M%S").date()
                     recipient = inbound.get("pickupInfo", {}).get("recipient")
                     client_id = inbound.get("clientId")
-                    if recipient and client_id:
+                    inbound_id = inbound.get("id")
+                    if recipient and client_id and inbound_id:
                         # Normalize names for better matching
                         normalized_recipient = recipient.lower().strip()
                         # Store the first match found for a given date and name
                         if (create_date, normalized_recipient) not in inbounds_lookup:
-                             inbounds_lookup[(create_date, normalized_recipient)] = client_id
+                             inbounds_lookup[(create_date, normalized_recipient)] = (client_id, inbound_id)
             except (ValueError, TypeError):
                 continue
 
-        def find_client_id(row):
+        def find_client_and_inbound_id(row):
             if pd.notna(row["approved_date"]) and pd.notna(row["customer_name"]):
                 approved_date = row["approved_date"].date()
                 # Normalize customer name from RMA
                 normalized_customer_name = str(row["customer_name"]).lower().strip().split(' ')[0]
                 
                 # Look for a match in the lookup
-                return inbounds_lookup.get((approved_date, normalized_customer_name), "-")
-            return "-"
+                return inbounds_lookup.get((approved_date, normalized_customer_name), ("-", None))
+            return ("-", None)
 
-        df["client_id"] = df.apply(find_client_id, axis=1)
+        df[["client_id", "inbound_id"]] = df.apply(find_client_and_inbound_id, axis=1, result_type="expand")
+
+        def get_latest_inbound_status(row):
+            if row["inbound_id"]:
+                events = fetch_inbound_events(row["inbound_id"])
+                if events:
+                    # Events are returned newest first, so the first one is the latest
+                    latest_event = events[0]
+                    status_description = latest_event.get("status", {}).get("description")
+                    status_timestamp_str = latest_event.get("status", {}).get("timeStamp")
+                    if status_description and status_timestamp_str:
+                        try:
+                            status_date = datetime.strptime(status_timestamp_str, "%Y%m%d%H%M%S")
+                            return status_description, status_date
+                        except (ValueError, TypeError):
+                            pass
+            return "-", pd.NaT
+
+        df[["inbound_status", "inbound_status_date"]] = df.apply(get_latest_inbound_status, axis=1, result_type="expand")
+
     else:
         df["client_id"] = "-"
+        df["inbound_id"] = None
+        df["inbound_status"] = "-"
+        df["inbound_status_date"] = pd.NaT
+
 
 
     # DEBUG: Show final tracking_status values
@@ -2074,6 +2130,8 @@ def main():
         "Order",
         "Customer Name",
         "Client ID",
+        "Inbound Status",
+        "Inbound Status Date",
         "Current Status",
         "Tracking Number",
         "Tracking Status",
@@ -2099,6 +2157,8 @@ def main():
             "order_name": "Order",
             "customer_name": "Customer Name",
             "client_id": "Client ID",
+            "inbound_status": "Inbound Status",
+            "inbound_status_date": "Inbound Status Date",
             "status": "Current Status",
             "tracking_number": "Tracking Number",
             "tracking_status": "Tracking Status",
