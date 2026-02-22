@@ -646,7 +646,7 @@ def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_d
         create_dt = _parse_pn_ts(str(ib.get("createDate", "")))
         current = latest_inbound_by_client.get(client_id)
         current_dt = _parse_pn_ts(str(current.get("createDate", ""))) if current else None
-        if current is None or (create_dt and (current_dt is None or create_dt > current_dt)):
+        if create_dt and (current_dt is None or create_dt > current_dt):
             latest_inbound_by_client[client_id] = ib
 
     client_status_map: Dict[str, Dict[str, str]] = {}
