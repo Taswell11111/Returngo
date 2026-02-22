@@ -52,6 +52,11 @@ try:
     MY_API_KEY = st.secrets["RETURNGO_API_KEY"]
 except KeyError:
     st.error("Application error: Missing 'RETURNGO_API_KEY' in Streamlit secrets.")
+# For internal testing, using a hardcoded key.
+# IMPORTANT: Do not commit this to production. Use st.secrets for secure key management.
+MY_API_KEY = "WsIPXwH9w45gaaGrl5BfZ9EeF52MlUqp79G0fIEU"
+if not MY_API_KEY:
+    st.error("Application error: API Key is missing.")
     st.stop()
     MY_API_KEY = None
 STORE_URL = "levis-sa.myshopify.com"
@@ -974,8 +979,25 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             return order_name
         return "-"
     
+    def extract_customer_name(json_data: dict) -> str:
+        """Extracts customer name from orderDetails."""
+        first_name = safe_get(json_data, "orderDetails.customer.firstName", "")
+        last_name = safe_get(json_data, "orderDetails.customer.lastName", "")
+        if first_name or last_name:
+            return f"{first_name} {last_name}".strip()
+        return "-"
+
+    def extract_shipping_customer_firstname(json_data: dict) -> str:
+        """Extracts customer first name from shipments.0.customerAddress."""
+        full_name = safe_get(json_data, "shipments.0.customerAddress.name", "")
+        if full_name and isinstance(full_name, str):
+            return full_name.split(' ')[0]
+        return "-"
+
     df["order_name"] = df["json_data"].apply(extract_order_name)
-    
+    df["customer_name"] = df["json_data"].apply(extract_customer_name)
+    df["shipping_customer_firstname"] = df["json_data"].apply(extract_shipping_customer_firstname)
+
     # Use the new tracking number extraction with update indicator
     df["tracking_number"] = df["json_data"].apply(get_tracking_number_with_indicator)
     
@@ -1340,7 +1362,9 @@ def apply_additional_filters(df: pd.DataFrame) -> pd.DataFrame:
         mask = (
             filtered["rma_id"].astype(str).str.lower().str.contains(search_lower, na=False) |
             filtered["order_name"].astype(str).str.lower().str.contains(search_lower, na=False) |
-            filtered["tracking_number"].astype(str).str.lower().str.contains(search_lower, na=False)
+            filtered["tracking_number"].astype(str).str.lower().str.contains(search_lower, na=False) |
+            filtered["customer_name"].astype(str).str.lower().str.contains(search_lower, na=False) |
+            filtered["shipping_customer_firstname"].astype(str).str.lower().str.contains(search_lower, na=False)
         )
         filtered = filtered[mask]
     
@@ -1961,6 +1985,8 @@ def main():
         "No",
         "RMA ID",
         "Order",
+        "Customer Name",
+        "Shipping First Name",
         "Current Status",
         "Tracking Number",
         "Tracking Status",
@@ -1984,6 +2010,8 @@ def main():
         display_df = display_df.rename(columns={
             "rma_id": "RMA ID",
             "order_name": "Order",
+            "customer_name": "Customer Name",
+            "shipping_customer_firstname": "Shipping First Name",
             "status": "Current Status",
             "tracking_number": "Tracking Number",
             "tracking_status": "Tracking Status",
@@ -2031,6 +2059,8 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             display_text=r"rmaid=([^&]*)",
         ),
         "Order": st.column_config.TextColumn("Order"),
+        "Customer Name": st.column_config.TextColumn("Customer Name"),
+        "Shipping First Name": st.column_config.TextColumn("Shipping First Name"),
         "Current Status": st.column_config.TextColumn("Current Status"),
         "Tracking Number": st.column_config.LinkColumn("Tracking Number", 
             display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator

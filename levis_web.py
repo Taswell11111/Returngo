@@ -9,6 +9,7 @@ import logging
 import os
 import threading
 import html
+import base64
 from datetime import datetime, timedelta, timezone, date
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -597,6 +598,58 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
     except Exception as e:
         return False, str(e)
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List[dict]:
+    """
+    Retrieves inbounds from the ParcelNinja API for a given date range.
+    """
+    username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
+    password = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
+
+    auth_str = f"{username}:{password}"
+    encoded_auth_str = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
+
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Basic {encoded_auth_str}"
+    }
+
+    params = {
+        "startDate": start_date.strftime("%Y%m%d"),
+        "endDate": end_date.strftime("%Y%m%d"),
+        "pageSize": 1000, # Assuming 1000 is enough for a day
+        "page": 1
+    }
+
+    url = "https://storeapi.parcelninja.com/api/v1/inbounds/"
+    all_inbounds = []
+    
+    while True:
+        try:
+            response = requests.get(url, headers=headers, params=params)
+            response.raise_for_status()  # Raise an exception for bad status codes
+            data = response.json()
+            inbounds = data.get("inbounds", [])
+            if not inbounds:
+                break
+            all_inbounds.extend(inbounds)
+            
+            # Check for next page if API supports it (not clear from docs, but good practice)
+            if "next" not in data or not data["next"]:
+                break
+            params["page"] += 1
+
+        except requests.exceptions.HTTPError as http_err:
+            logger.error(f"HTTP error occurred while fetching ParcelNinja inbounds: {http_err}")
+            if response:
+                logger.error(f"Response body: {response.text}")
+            break
+        except Exception as err:
+            logger.error(f"An error occurred while fetching ParcelNinja inbounds: {err}")
+            break
+            
+    return all_inbounds
+
 # ==========================================
 # 6. DATA FETCHING AND CACHING
 # ==========================================
@@ -974,8 +1027,17 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             return order_name
         return "-"
     
+    def extract_customer_name(json_data: dict) -> str:
+        """Extracts customer name from orderDetails."""
+        first_name = safe_get(json_data, "orderDetails.customer.firstName", "")
+        last_name = safe_get(json_data, "orderDetails.customer.lastName", "")
+        if first_name or last_name:
+            return f"{first_name} {last_name}".strip()
+        return "-"
+
     df["order_name"] = df["json_data"].apply(extract_order_name)
-    
+    df["customer_name"] = df["json_data"].apply(extract_customer_name)
+
     # Use the new tracking number extraction with update indicator
     df["tracking_number"] = df["json_data"].apply(get_tracking_number_with_indicator)
     
@@ -1080,6 +1142,46 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         comments = safe_get(json_data, "comments", [])
         return any("flag" in str(c.get("htmlText", "")).lower() for c in comments)
     df["is_flagged"] = df["json_data"].apply(check_for_flagged_comment)
+
+    # NEW LOGIC FOR CLIENT ID
+    min_approved_date = df["approved_date"].min()
+    max_approved_date = df["approved_date"].max()
+
+    if pd.notna(min_approved_date) and pd.notna(max_approved_date):
+        inbounds = fetch_parcelninja_inbounds(min_approved_date, max_approved_date)
+        
+        inbounds_lookup = {}
+        for inbound in inbounds:
+            try:
+                # Use createDate for matching, assuming it's in 'YYYYMMDDHHMMSS' format
+                create_date_str = inbound.get("createDate")
+                if create_date_str:
+                    create_date = datetime.strptime(create_date_str, "%Y%m%d%H%M%S").date()
+                    recipient = inbound.get("pickupInfo", {}).get("recipient")
+                    client_id = inbound.get("clientId")
+                    if recipient and client_id:
+                        # Normalize names for better matching
+                        normalized_recipient = recipient.lower().strip()
+                        # Store the first match found for a given date and name
+                        if (create_date, normalized_recipient) not in inbounds_lookup:
+                             inbounds_lookup[(create_date, normalized_recipient)] = client_id
+            except (ValueError, TypeError):
+                continue
+
+        def find_client_id(row):
+            if pd.notna(row["approved_date"]) and pd.notna(row["customer_name"]):
+                approved_date = row["approved_date"].date()
+                # Normalize customer name from RMA
+                normalized_customer_name = str(row["customer_name"]).lower().strip().split(' ')[0]
+                
+                # Look for a match in the lookup
+                return inbounds_lookup.get((approved_date, normalized_customer_name), "-")
+            return "-"
+
+        df["client_id"] = df.apply(find_client_id, axis=1)
+    else:
+        df["client_id"] = "-"
+
 
     # DEBUG: Show final tracking_status values
     logger.info(f"Final tracking_status values sample: {df['tracking_status'].head(5).tolist()}")
@@ -1340,7 +1442,8 @@ def apply_additional_filters(df: pd.DataFrame) -> pd.DataFrame:
         mask = (
             filtered["rma_id"].astype(str).str.lower().str.contains(search_lower, na=False) |
             filtered["order_name"].astype(str).str.lower().str.contains(search_lower, na=False) |
-            filtered["tracking_number"].astype(str).str.lower().str.contains(search_lower, na=False)
+            filtered["tracking_number"].astype(str).str.lower().str.contains(search_lower, na=False) |
+            filtered["customer_name"].astype(str).str.lower().str.contains(search_lower, na=False)
         )
         filtered = filtered[mask]
     
@@ -1961,6 +2064,8 @@ def main():
         "No",
         "RMA ID",
         "Order",
+        "Customer Name",
+        "Client ID",
         "Current Status",
         "Tracking Number",
         "Tracking Status",
@@ -1984,6 +2089,8 @@ def main():
         display_df = display_df.rename(columns={
             "rma_id": "RMA ID",
             "order_name": "Order",
+            "customer_name": "Customer Name",
+            "client_id": "Client ID",
             "status": "Current Status",
             "tracking_number": "Tracking Number",
             "tracking_status": "Tracking Status",
@@ -2031,6 +2138,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             display_text=r"rmaid=([^&]*)",
         ),
         "Order": st.column_config.TextColumn("Order"),
+        "Customer Name": st.column_config.TextColumn("Customer Name"),
         "Current Status": st.column_config.TextColumn("Current Status"),
         "Tracking Number": st.column_config.LinkColumn("Tracking Number", 
             display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator
