@@ -630,6 +630,51 @@ def fetch_pn_inbounds_enriched(store_key: str, days: int = 14) -> List[dict]:
     )
     return records
 
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_date: datetime) -> Dict[str, Dict[str, str]]:
+    """Return latest inbound event status per Parcelninja clientId for a date window."""
+    inbounds = fetch_parcelninja_inbounds(store_key, start_date, end_date)
+    if not inbounds:
+        return {}
+
+    latest_inbound_by_client: Dict[str, dict] = {}
+    for ib in inbounds:
+        client_id = str(ib.get("clientId", "")).strip()
+        if not client_id:
+            continue
+        create_dt = _parse_pn_ts(str(ib.get("createDate", "")))
+        current = latest_inbound_by_client.get(client_id)
+        current_dt = _parse_pn_ts(str(current.get("createDate", ""))) if current else None
+        if current is None or (create_dt and (current_dt is None or create_dt > current_dt)):
+            latest_inbound_by_client[client_id] = ib
+
+    session = get_pn_session()
+
+    def enrich_status(item: Tuple[str, dict]) -> Optional[Tuple[str, Dict[str, str]]]:
+        client_id, summary = item
+        inbound_id = summary.get("id")
+        if not inbound_id:
+            return None
+        detail = _fetch_pn_inbound_events(store_key, inbound_id, session)
+        events = (detail or {}).get("events", [])
+        latest_ev = events[0] if events else {}
+        status_desc = latest_ev.get("description") or "—"
+        status_date = _fmt_pn_ts(latest_ev.get("timeStamp"))
+        return client_id, {
+            "inbound_status": status_desc,
+            "inbound_update_date": status_date,
+        }
+
+    client_status_map: Dict[str, Dict[str, str]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        for result in ex.map(enrich_status, latest_inbound_by_client.items()):
+            if result:
+                cid, payload = result
+                client_status_map[cid] = payload
+
+    return client_status_map
+
 # ─────────────────────────────────────────────
 # ⑧ PARCELNINJA TRACKING SCRAPER (mirrors Levi's)
 # ─────────────────────────────────────────────
@@ -855,6 +900,27 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
         df["client_id"] = df.apply(find_client_id, axis=1)
     else:
         df["client_id"] = "-"
+
+    df["inbound_status"] = "-"
+    df["inbound_update_date"] = "-"
+    try:
+        non_blank_client = df["client_id"].astype(str).str.strip().replace("", "-")
+        has_client = non_blank_client.ne("-")
+        if has_client.any() and pd.notna(min_approved) and pd.notna(max_approved):
+            status_map = fetch_pn_latest_status_by_client(
+                store_key,
+                min_approved - timedelta(days=7),
+                max_approved + timedelta(days=7),
+            )
+            if status_map:
+                df.loc[has_client, "inbound_status"] = non_blank_client[has_client].map(
+                    lambda c: (status_map.get(c) or {}).get("inbound_status", "-")
+                )
+                df.loc[has_client, "inbound_update_date"] = non_blank_client[has_client].map(
+                    lambda c: (status_map.get(c) or {}).get("inbound_update_date", "-")
+                )
+    except Exception as e:
+        logger.warning(f"[PN Inbound Status Map] {store_key}: {e}")
 
     # Tracking status from scrape
     def fmt_tracking_status(row):
@@ -1345,6 +1411,8 @@ def render_data_table(display_df: pd.DataFrame, display_cols: list, store_key: s
         "Order":            st.column_config.TextColumn("Order"),
         "Customer Name":    st.column_config.TextColumn("Customer Name"),
         "Client ID":        st.column_config.TextColumn("Client ID"),
+        "Inbound Status":   st.column_config.TextColumn("Inbound Status"),
+        "Inbound update Date": st.column_config.TextColumn("Inbound update Date"),
         "Current Status":   st.column_config.TextColumn("Current Status"),
         "Tracking Number":  st.column_config.LinkColumn("Tracking Number", display_text=r"(OPT-[^↻\s]*)"),
         "Tracking Status":  st.column_config.TextColumn("Tracking Status"),
@@ -1457,12 +1525,14 @@ def render_inbound_card(rec: dict):
                 exp  = item.get("qty", 0) or 0
                 rcvd = item.get("receivedQty", 0) or 0
                 var  = rcvd != 0 and rcvd != exp
+                row_cls = ' class="var-row"' if var else ""
+                rcvd_txt = f"<span class=var-flag>⚠️ {rcvd}</span>" if var else (rcvd or "—")
                 rows_html += (
-                    f'<tr{"  class=\"var-row\"" if var else ""}>'
+                    f'<tr{row_cls}>'
                     f'<td>{item.get("itemNo","—")}</td>'
                     f'<td>{item.get("name","—") or "—"}</td>'
                     f'<td style="text-align:right">{exp}</td>'
-                    f'<td style="text-align:right">{"<span class=var-flag>⚠️ "+str(rcvd)+"</span>" if var else (rcvd or "—")}</td>'
+                    f'<td style="text-align:right">{rcvd_txt}</td>'
                     f'</tr>'
                 )
             st.markdown(
@@ -1609,6 +1679,85 @@ def render_inbound_tab(store_key: str):
         st.download_button("⬇️ Export CSV", df_exp.to_csv(index=False),
                            f"{store_key}_inbounds_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
                            key=f"ib_csv_{store_key}")
+
+
+
+def render_consolidated_tab():
+    st.markdown('<div class="section-label">🏢 Consolidated RMA Primary Statuses (All Stores)</div>', unsafe_allow_html=True)
+
+    if st.button("🔄 Load / Refresh All Stores", key="refresh_all_stores", type="primary"):
+        with st.spinner("Refreshing all stores for consolidated view…"):
+            for sk in STORE_CONFIG:
+                st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
+        st.session_state["last_sync_time"] = datetime.now(timezone.utc)
+        append_ops_log("Consolidated refresh completed for all stores")
+        st.rerun()
+
+    all_frames: List[pd.DataFrame] = []
+    for sk, scfg in STORE_CONFIG.items():
+        raw = st.session_state.get(f"rma_df_{sk}")
+        if raw is None:
+            continue
+        enr = enrich_rma_dataframe(raw, sk) if not raw.empty else raw
+        if enr is None or enr.empty:
+            continue
+        enr = enr.copy()
+        enr["Store"] = scfg["display_name"]
+        all_frames.append(enr)
+
+    if not all_frames:
+        st.info("No consolidated data loaded yet. Click **Load / Refresh All Stores**.")
+        return
+
+    df_all = pd.concat(all_frames, ignore_index=True)
+    status_order = ["Pending", "Approved", "Received"]
+    summary = (
+        df_all[df_all["status"].isin(status_order)]
+        .groupby(["Store", "status"]) 
+        .size()
+        .unstack(fill_value=0)
+        .reindex(columns=status_order, fill_value=0)
+        .reset_index()
+    )
+    summary["Total Open"] = summary[status_order].sum(axis=1)
+    st.dataframe(summary, use_container_width=True, hide_index=True)
+
+    st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
+    disp = df_all.copy()
+    disp.insert(0, "No", range(1, len(disp) + 1))
+    disp = disp.rename(columns={
+        "rma_id": "RMA ID", "order_name": "Order", "customer_name": "Customer Name",
+        "client_id": "Client ID", "inbound_status": "Inbound Status", "inbound_update_date": "Inbound update Date", "status": "Current Status",
+        "tracking_number": "Tracking Number", "tracking_status": "Tracking Status",
+        "requested_date": "Requested date", "approved_date": "Approved date", "received_date": "Received date",
+        "days_since_requested": "Days since requested", "days_since_credit": "Days since credit",
+        "last_rma_update": "Last RMA Update", "resolution_type": "resolutionType",
+        "resolution_actioned": "Resolution actioned",
+    })
+    for col in ("Requested date", "Approved date", "Received date"):
+        if col in disp.columns:
+            disp[col] = disp[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
+
+    display_cols = [
+        "No", "Store", "RMA ID", "Order", "Customer Name", "Client ID", "Inbound Status", "Inbound update Date",
+        "Current Status", "Tracking Number", "Tracking Status", "Requested date", "Approved date", "Received date",
+        "Days since requested", "Days since credit", "Last RMA Update", "resolutionType", "Resolution actioned", "failures",
+    ]
+    for c in display_cols:
+        if c not in disp.columns:
+            disp[c] = "-"
+    disp["RMA ID"] = disp["RMA ID"].apply(
+        lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-")
+    disp["Tracking Number"] = disp["Tracking Number"].apply(create_tracking_url)
+
+    st.dataframe(disp[display_cols], use_container_width=True, hide_index=True, height=680)
+    st.download_button(
+        "⬇️ Download consolidated CSV",
+        disp[display_cols].to_csv(index=False),
+        f"bounty_consolidated_rmas_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+        "text/csv",
+        key="dl_consolidated",
+    )
 
 # ─────────────────────────────────────────────
 # ⑲ SESSION STATE INIT
@@ -1779,7 +1928,7 @@ def main():
     counts = compute_counts(df_enriched)
 
     # ── MAIN TABS ─────────────────────────────────
-    tab_rma, tab_inbound = st.tabs(["📊 RMA Command Centre", "📦 Inbound Control Centre"])
+    tab_rma, tab_inbound, tab_consolidated = st.tabs(["📊 RMA Command Centre", "📦 Inbound Control Centre", "🏢 Consolidated View"])
 
     # ─── TAB 1: RMA COMMAND CENTRE ───────────────
     with tab_rma:
@@ -1862,7 +2011,7 @@ def main():
         df_filtered = apply_additional_filters(df_filtered)
 
         display_cols = [
-            "No", "RMA ID", "Order", "Customer Name", "Client ID",
+            "No", "RMA ID", "Order", "Customer Name", "Client ID", "Inbound Status", "Inbound update Date",
             "Current Status", "Tracking Number", "Tracking Status",
             "Requested date", "Approved date", "Received date",
             "Days since requested", "Days since credit",
@@ -1875,7 +2024,7 @@ def main():
             disp.insert(0, "No", range(1, len(disp) + 1))
             disp = disp.rename(columns={
                 "rma_id": "RMA ID", "order_name": "Order", "customer_name": "Customer Name",
-                "client_id": "Client ID", "status": "Current Status",
+                "client_id": "Client ID", "inbound_status": "Inbound Status", "inbound_update_date": "Inbound update Date", "status": "Current Status",
                 "tracking_number": "Tracking Number", "tracking_status": "Tracking Status",
                 "requested_date": "Requested date", "approved_date": "Approved date",
                 "received_date": "Received date", "days_since_requested": "Days since requested",
@@ -1912,6 +2061,10 @@ def main():
     # ─── TAB 2: INBOUND CONTROL CENTRE ──────────
     with tab_inbound:
         render_inbound_tab(store_key)
+
+    # ─── TAB 3: CONSOLIDATED VIEW ───────────────
+    with tab_consolidated:
+        render_consolidated_tab()
 
     # ── SYNC BAR ─────────────────────────────────
     last = st.session_state.get("last_sync_time")
