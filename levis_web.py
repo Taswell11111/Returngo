@@ -1028,7 +1028,15 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         return "-"
     
     def extract_customer_name(json_data: dict) -> str:
-        """Extracts customer name from orderDetails."""
+        """Extracts customer name from shipments, with a fallback to orderDetails."""
+        if "shipments" in json_data and isinstance(json_data["shipments"], list) and len(json_data["shipments"]) > 0:
+            shipment = json_data["shipments"][0]
+            if "customerAddress" in shipment and isinstance(shipment["customerAddress"], dict):
+                address = shipment["customerAddress"]
+                if "name" in address and address["name"]:
+                    return address["name"].strip()
+        
+        # Fallback to orderDetails if shipments is not available or doesn't have the name
         first_name = safe_get(json_data, "orderDetails.customer.firstName", "")
         last_name = safe_get(json_data, "orderDetails.customer.lastName", "")
         if first_name or last_name:
