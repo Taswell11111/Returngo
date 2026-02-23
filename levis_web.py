@@ -646,7 +646,7 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
         if not inbound_id:
             continue
         
-        detail = fetch_inbound_events(inbound_id)
+        detail = fetch_inbound_events(inbound_id, client_id)
         events = (detail or {}).get("events", [])
         
         latest_ev = events[0] if events and isinstance(events, list) else {}
@@ -712,7 +712,7 @@ def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List
     return all_inbounds
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_inbound_events(inbound_id: int) -> Optional[dict]:
+def fetch_inbound_events(inbound_id: int, client_id: str) -> Optional[dict]:
     """
     Retrieves events for a specific inbound from the ParcelNinja API.
     """
@@ -735,7 +735,8 @@ def fetch_inbound_events(inbound_id: int) -> Optional[dict]:
 
     headers = {
         "Accept": "application/json",
-        "Authorization": f"Basic {encoded_auth_str}"
+        "Authorization": f"Basic {encoded_auth_str}",
+        "X-Client-Id": client_id
     }
 
     url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id_int}/events"
