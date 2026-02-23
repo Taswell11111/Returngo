@@ -1796,7 +1796,7 @@ def render_metric_card(column, label: str, count_key: str, filter_name: str, hel
         st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
         
         # Visible button for action
-        if st.button("Click to filter", key=f"btn_{filter_name}", use_container_width=True):
+        if st.button("Click to filter", key=f"btn_{filter_name}", width='stretch'):
             toggle_filter(filter_name)
             st.rerun()
             
@@ -1919,7 +1919,7 @@ def main():
 
         # Cache & Sync controls
         st.subheader("Cache & Sync")
-        if st.button("🔄 Clear Cache & Full Refresh", use_container_width=True, help="Clears all local data and fetches the latest from the API.", key="btn_clear_cache"):
+        if st.button("🔄 Clear Cache & Full Refresh", width='stretch', help="Clears all local data and fetches the latest from the API.", key="btn_clear_cache"):
             with st.spinner("Clearing cache and refreshing data..."):
                 st.cache_data.clear()
                 st.session_state.rma_df = None
@@ -1927,18 +1927,18 @@ def main():
             st.success("Cache cleared! Data will refresh.")
             st.rerun()
 
-        if st.button("Sync Pending", use_container_width=True, help="Fetches the latest data for RMAs currently in 'Pending' status.", key="btn_sync_pending"):
+        if st.button("Sync Pending", width='stretch', help="Fetches the latest data for RMAs currently in 'Pending' status.", key="btn_sync_pending"):
             with st.spinner("Syncing pending RMAs..."):
                 st.cache_data.clear()
             st.rerun()
         
-        if st.button("Sync Updates", use_container_width=True, help="Fetches only the RMAs that have been updated since the last sync.", key="btn_sync_updates"):
+        if st.button("Sync Updates", width='stretch', help="Fetches only the RMAs that have been updated since the last sync.", key="btn_sync_updates"):
             with st.spinner("Syncing RMA updates..."):
                 # This will trigger an incremental sync in fetch_and_cache_data
                 st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
             st.rerun()
 
-        if st.button("🚚 Fetch latest courier status", use_container_width=True, help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs."):
+        if st.button("🚚 Fetch latest courier status", width='stretch', help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs."):
             if st.session_state.rma_df is not None and not st.session_state.rma_df.empty:
                 with st.spinner("Re-scraping all courier statuses..."):
                     # This new function does the work without calling ReturnGo
@@ -1952,7 +1952,7 @@ def main():
         st.markdown("---")
         
         # Shutdown button
-        if st.button("Shutdown", key="shutdown_btn", help="Disconnects the session and stops processing.", use_container_width=True, type="primary"):
+        if st.button("Shutdown", key="shutdown_btn", help="Disconnects the session and stops processing.", width='stretch', type="primary"):
             st.session_state.disconnected = True
             st.rerun()
         st.markdown("---")
@@ -2077,7 +2077,7 @@ def main():
             key="search_query_input",
         )
     with sc3:
-        if st.button("📋 Clear All Filters", use_container_width=True, type="secondary"):
+        if st.button("📋 Clear All Filters", width='stretch', type="secondary"):
             clear_all_filters()
             st.rerun()
 
@@ -2104,7 +2104,7 @@ def main():
             st.multiselect("Tracking Status", options=COURIER_STATUS_OPTIONS, key="tracking_multi")
         
         with c5:
-            if st.button("🧼 Clear filters", use_container_width=True, type="secondary"):
+            if st.button("🧼 Clear filters", width='stretch', type="secondary"):
                 clear_all_filters()
                 st.rerun()
 
@@ -2296,12 +2296,12 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     
     action_col1, action_col2 = st.columns([1, 1])
     with action_col1:
-        if st.button("Data table log", key="btn_data_table_log", use_container_width=True, type="secondary"):
+        if st.button("Data table log", key="btn_data_table_log", width='stretch', type="secondary"):
             st.session_state["suppress_row_dialog"] = True
             show_data_table_log()
     
     with action_col2:
-        if st.button("📋 Copy all", key="btn_copy_all", use_container_width=True, type="secondary"):
+        if st.button("📋 Copy all", key="btn_copy_all", width='stretch', type="secondary"):
             st.session_state["copy_all_payload"] = tsv_text
             st.session_state["suppress_row_dialog"] = True
 

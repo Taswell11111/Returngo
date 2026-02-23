@@ -662,7 +662,7 @@ def render_enhanced_tile(col, name, cfg, count_val, is_selected):
             </div>
         </div>
         """, unsafe_allow_html=True)
-        if st.button("View", key=f"btn_{name}", use_container_width=True):
+        if st.button("View", key=f"btn_{name}", width='stretch'):
             if is_selected:
                 st.session_state.active_filters.remove(name)
             else:
@@ -874,7 +874,7 @@ def main():
     
     event = st.dataframe(
         df[["Store", "RMA ID", "Order", "Current Status", "Tracking Status", "Requested date"]],
-        use_container_width=True,
+        width='stretch',
         hide_index=True,
         selection_mode="single-row",
         on_select="rerun",

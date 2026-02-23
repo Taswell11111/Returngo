@@ -1376,7 +1376,7 @@ def render_metric_card(col, label: str, count_key: str, filter_name: str, counts
         st.markdown(f'<div class="{cls}"><div class="count">{count}</div><div class="label">{label}</div></div>',
                     unsafe_allow_html=True)
         st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
-        if st.button("⬛", key=f"btn_fc_{filter_name}_{st.session_state.get('active_store','')}", use_container_width=True):
+        if st.button("⬛", key=f"btn_fc_{filter_name}_{st.session_state.get('active_store','')}", width='stretch'):
             toggle_filter(filter_name)
             st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
@@ -1681,7 +1681,7 @@ def render_inbound_tab(store_key: str):
             "Waybill": r["waybill"], "Courier": r["courier"],
             "Last Event": r["last_event_str"],
         } for r in filtered])
-        st.dataframe(df_exp, use_container_width=True, hide_index=True)
+        st.dataframe(df_exp, width='stretch', hide_index=True)
         st.download_button("⬇️ Export CSV", dataframe_to_csv_bytes(df_exp),
                            f"{store_key}_inbounds_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", "text/csv",
                            key=f"ib_csv_{store_key}")
@@ -1727,7 +1727,7 @@ def render_consolidated_tab():
         .reset_index()
     )
     summary["Total Open"] = summary[status_order].sum(axis=1)
-    st.dataframe(summary, use_container_width=True, hide_index=True)
+    st.dataframe(summary, width='stretch', hide_index=True)
 
     st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
     disp = df_all.copy()
@@ -1757,7 +1757,7 @@ def render_consolidated_tab():
         lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-")
     disp["Tracking Number"] = disp["Tracking Number"].apply(create_tracking_url)
 
-    st.dataframe(disp[display_cols], use_container_width=True, hide_index=True, height=680)
+    st.dataframe(disp[display_cols], width='stretch', hide_index=True, height=680)
     st.download_button(
         "⬇️ Download consolidated CSV",
         dataframe_to_csv_bytes(disp[display_cols]),
@@ -1845,7 +1845,7 @@ def main():
             is_active = sk == store_key and st.session_state.get("active_workspace", "store") == "store"
             btn_label = f'{scfg["icon"]} {scfg["display_name"]}'
             btn_type  = "primary" if is_active else "secondary"
-            if st.button(btn_label, key=f"nav_{sk}", use_container_width=True, type=btn_type):
+            if st.button(btn_label, key=f"nav_{sk}", width='stretch', type=btn_type):
                 if sk != st.session_state["active_store"] or st.session_state.get("active_workspace") != "store":
                     st.session_state["active_store"] = sk
                     st.session_state["active_workspace"] = "store"
@@ -1873,14 +1873,14 @@ def main():
 
         # Sync controls
         st.markdown("**Cache & Sync**")
-        if st.button("🔄 Full Refresh", use_container_width=True, help="Clear cache and re-fetch all data."):
+        if st.button("🔄 Full Refresh", width='stretch', help="Clear cache and re-fetch all data."):
             st.cache_data.clear()
             st.session_state[f"rma_df_{store_key}"] = None
             st.session_state[f"rma_df_enriched_{store_key}"] = None
             append_ops_log(f"Cache cleared for {cfg['display_name']}.")
             st.rerun()
 
-        if st.button("🚚 Refresh Courier Status", use_container_width=True):
+        if st.button("🚚 Refresh Courier Status", width='stretch'):
             df_current = st.session_state.get(f"rma_df_{store_key}")
             if df_current is not None and not df_current.empty:
                 enriched = enrich_rma_dataframe(df_current, store_key)
@@ -1921,7 +1921,7 @@ def main():
         )
 
         st.markdown("---")
-        if st.button("⏻ Shutdown", type="primary", use_container_width=True):
+        if st.button("⏻ Shutdown", type="primary", width='stretch'):
             st.session_state.disconnected = True
             st.rerun()
 
@@ -2008,7 +2008,7 @@ def main():
             st.text_input("Search", placeholder="🔍 Search Order, RMA, Tracking, Customer…",
                           label_visibility="collapsed", key="search_query_input")
         with sc2:
-            if st.button("📋 Clear All Filters", use_container_width=True, type="secondary", key="clear_all"):
+            if st.button("📋 Clear All Filters", width='stretch', type="secondary", key="clear_all"):
                 clear_all_filters()
                 st.rerun()
 
@@ -2025,7 +2025,7 @@ def main():
             with fc4:
                 st.multiselect("Tracking Status", COURIER_STATUS_OPTIONS, key="tracking_multi")
             with fc5:
-                if st.button("🧹 Clear", use_container_width=True, type="secondary", key="clear_extra"):
+                if st.button("🧹 Clear", width='stretch', type="secondary", key="clear_extra"):
                     clear_all_filters()
                     st.rerun()
 
@@ -2079,11 +2079,11 @@ def main():
 
             col_dtl, col_copy = st.columns([1, 1])
             with col_dtl:
-                if st.button("Data table log", key="dtl_btn", use_container_width=True, type="secondary"):
+                if st.button("Data table log", key="dtl_btn", width='stretch', type="secondary"):
                     st.session_state["suppress_row_dialog"] = True
                     show_data_table_log()
             with col_copy:
-                if st.button("📋 Copy all", key="copy_btn", use_container_width=True, type="secondary"):
+                if st.button("📋 Copy all", key="copy_btn", width='stretch', type="secondary"):
                     st.session_state["suppress_row_dialog"] = True
                     tsv_rows = [display_cols] + disp[display_cols].astype(str).values.tolist()
                     payload = json.dumps("\n".join(["\t".join(r) for r in tsv_rows]))
