@@ -922,7 +922,7 @@ def fetch_rma_list(full: bool = False) -> Tuple[List[dict], bool, Optional[str]]
         for status_val in ACTIVE_STATUSES:
             all_rmas.extend(
                 fetch_returngo_rmas(
-                    api_key=MY_API_KEY,  # type: ignore
+                    api_key=MY_API_KEY,  
                     store_url=STORE_URL,
                     status=status_val,
                 )
@@ -1023,6 +1023,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
         # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
             progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text) # type: ignore
+        progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text) # type: ignore
         logger.info(f"Fetching RMAs with status: {status_val}")
         batch = fetch_returngo_rmas(
             api_key=api_key,
