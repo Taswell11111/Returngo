@@ -1201,7 +1201,7 @@ html, body, [class*="css"] {{
     color: var(--text) !important;
 }}
 
-#MainMenu, footer, header {{ visibility: hidden; }}
+#MainMenu, footer {{ visibility: hidden; }}
 .stDeployButton {{ display: none !important; }}
 .block-container {{ padding: 1rem 1.5rem 4rem !important; max-width: 100% !important; }}
 

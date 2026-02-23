@@ -57,7 +57,7 @@ except KeyError:
     MY_API_KEY = None
 STORE_URL = "levis-sa.myshopify.com"
 PARCELNINJA_USERNAME = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
-PARCELNINJA_PASSWORD = "70JK3u4z/IxrGdpdSUE4csPf1lg/wgGTcuAgUgbd+j4="
+PARCELNINJA_PASSWORD = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
 
 # Efficiency controls
 CACHE_EXPIRY_HOURS = 24
