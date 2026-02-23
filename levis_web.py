@@ -298,6 +298,21 @@ def update_rate_limit_info(response_headers: Mapping[str, str]):
                     pass
         RATE_LIMIT_INFO["updated_at"] = datetime.now(timezone.utc)
 
+def _parse_pn_ts(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        s = str(ts)
+        if len(s) == 14: # YYYYMMDDHHMMSS
+            return datetime.strptime(s, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        if len(s) == 8: # YYYYMMDD
+            return datetime.strptime(s, "%Y%m%d").replace(tzinfo=timezone.utc)
+        # Fallback for ISO format
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
 # ==========================================
 # NEW FUNCTIONS FOR ENHANCED FEATURES
 # ==========================================
@@ -597,6 +612,50 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
         return False, f"API Error {res.status_code}: {res.text}"
     except Exception as e:
         return False, str(e)
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -> Dict[str, Dict[str, Any]]:
+    """Return latest inbound event status per Parcelninja clientId for a date window."""
+    inbounds = fetch_parcelninja_inbounds(start_date, end_date)
+    if not inbounds:
+        return {}
+
+    latest_inbound_by_client: Dict[str, dict] = {}
+    for ib in inbounds:
+        client_id = str(ib.get("clientId", "")).strip()
+        if not client_id:
+            continue
+        
+        create_dt = _parse_pn_ts(str(ib.get("createDate", "")))
+
+        current = latest_inbound_by_client.get(client_id)
+        current_dt = _parse_pn_ts(str(current.get("createDate", ""))) if current else None
+
+        if create_dt and (current_dt is None or create_dt > current_dt):
+            latest_inbound_by_client[client_id] = ib
+
+    client_status_map: Dict[str, Dict[str, Any]] = {}
+    
+    for client_id, summary in latest_inbound_by_client.items():
+        inbound_id = summary.get("id")
+        if not inbound_id:
+            continue
+        
+        detail = fetch_inbound_events(inbound_id)
+        events = (detail or {}).get("events", [])
+        
+        latest_ev = events[0] if events and isinstance(events, list) else {}
+        
+        status_desc = latest_ev.get("description") or "-"
+        status_timestamp = _parse_pn_ts(latest_ev.get("timeStamp"))
+
+        client_status_map[client_id] = {
+            "inbound_status": status_desc,
+            "inbound_status_date": status_timestamp,
+        }
+
+    return client_status_map
+
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List[dict]:
@@ -1196,60 +1255,61 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     max_approved_date = df["approved_date"].max()
 
     if pd.notna(min_approved_date) and pd.notna(max_approved_date):
+        # Fetch inbounds for the date range of approved RMAs
         inbounds = fetch_parcelninja_inbounds(min_approved_date, max_approved_date)
         
+        # Create a lookup to find a client_id based on customer name and date
         inbounds_lookup = {}
         for inbound in inbounds:
             try:
-                # Use createDate for matching, assuming it's in 'YYYYMMDDHHMMSS' format
                 create_date_str = inbound.get("createDate")
                 if create_date_str:
                     create_date = datetime.strptime(create_date_str, "%Y%m%d%H%M%S").date()
-                    recipient = inbound.get("pickupInfo", {}).get("recipient")
+                    # Use deliveryInfo.customer, which is more reliable for RMAs
+                    recipient = inbound.get("deliveryInfo", {}).get("customer")
                     client_id = inbound.get("clientId")
-                    inbound_id = inbound.get("id")
-                    if recipient and client_id and inbound_id:
+                    if recipient and client_id:
                         # Normalize names for better matching
                         normalized_recipient = recipient.lower().strip()
                         # Store the first match found for a given date and name
                         if (create_date, normalized_recipient) not in inbounds_lookup:
-                             inbounds_lookup[(create_date, normalized_recipient)] = (client_id, inbound_id)
+                             inbounds_lookup[(create_date, normalized_recipient)] = client_id
             except (ValueError, TypeError):
                 continue
 
-        def find_client_and_inbound_id(row):
+        def find_client_id(row):
             if pd.notna(row["approved_date"]) and pd.notna(row["customer_name"]):
                 approved_date = row["approved_date"].date()
-                # Normalize customer name from RMA
-                normalized_customer_name = str(row["customer_name"]).lower().strip().split(' ')[0]
+                # Normalize full customer name from RMA
+                normalized_customer_name = str(row["customer_name"]).lower().strip()
                 
                 # Look for a match in the lookup
-                return inbounds_lookup.get((approved_date, normalized_customer_name), ("-", None))
-            return ("-", None)
+                return inbounds_lookup.get((approved_date, normalized_customer_name), "-")
+            return "-"
 
-        df[["client_id", "inbound_id"]] = df.apply(find_client_and_inbound_id, axis=1, result_type="expand")
+        df["client_id"] = df.apply(find_client_id, axis=1)
 
-        def get_latest_inbound_status(row):
-            if row["inbound_id"]:
-                events = fetch_inbound_events(row["inbound_id"])
-                if events and isinstance(events, list):
-                    # Events are returned newest first, so the first one is the latest
-                    latest_event = events[0]
-                    status_description = latest_event.get("description")
-                    status_timestamp_str = latest_event.get("timeStamp")
-                    if status_description and status_timestamp_str:
-                        try:
-                            status_date = datetime.strptime(status_timestamp_str, "%Y%m%d%H%M%S")
-                            return status_description, status_date
-                        except (ValueError, TypeError):
-                            pass
-            return "-", pd.NaT
-
-        df[["inbound_status", "inbound_status_date"]] = df.apply(get_latest_inbound_status, axis=1, result_type="expand")
+        # Now, fetch statuses for all found client_ids in a batch
+        df["inbound_status"] = "-"
+        df["inbound_status_date"] = pd.NaT
+        
+        # Get unique, valid client IDs from the dataframe
+        has_client_id = (df["client_id"] != "-") & (df["client_id"].notna())
+        
+        if has_client_id.any():
+            # Use the new batched status fetcher
+            status_map = fetch_pn_latest_status_by_client(
+                min_approved_date - timedelta(days=7), # Add a buffer
+                max_approved_date + timedelta(days=7)
+            )
+            
+            if status_map:
+                # Map the statuses back to the dataframe
+                df.loc[has_client_id, "inbound_status"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_status", "-"))
+                df.loc[has_client_id, "inbound_status_date"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_status_date", pd.NaT))
 
     else:
         df["client_id"] = "-"
-        df["inbound_id"] = None
         df["inbound_status"] = "-"
         df["inbound_status_date"] = pd.NaT
 
