@@ -665,7 +665,7 @@ def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List
     Retrieves inbounds from the ParcelNinja API for a given date range.
     """
     username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
-    password = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
+    password = "70JK3u4z/IxrGdpdSUE4csPf1lg/wgGTcuAgUgbd+j4="
 
     auth_str = f"{username}:{password}"
     encoded_auth_str = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
