@@ -655,7 +655,15 @@ def fetch_inbound_events(inbound_id: int) -> List[dict]:
     """
     Retrieves events for a specific inbound from the ParcelNinja API.
     """
-    if not inbound_id:
+    # Add robust validation for inbound_id
+    if not inbound_id or pd.isna(inbound_id):
+        return []
+
+    try:
+        # Ensure inbound_id is an integer for the URL
+        inbound_id_int = int(inbound_id)
+    except (ValueError, TypeError):
+        logger.warning(f"Could not convert inbound_id '{inbound_id}' to an integer for API call.")
         return []
 
     username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
@@ -669,8 +677,6 @@ def fetch_inbound_events(inbound_id: int) -> List[dict]:
         "Authorization": f"Basic {encoded_auth_str}"
     }
 
-    # Ensure inbound_id is an integer for the URL
-    inbound_id_int = int(inbound_id)
     url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id_int}/events"
     
     try:
