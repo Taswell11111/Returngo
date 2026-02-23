@@ -50,9 +50,9 @@ from app_classes import UserSettings, PerformanceMetrics, Theme
 
 # Load API secrets
 try:
-    MY_API_KEY = st.secrets["RETURNGO_API_KEY"]
+    MY_API_KEY = st.secrets["Levis_RETURNGO_API_KEY"]
 except KeyError:
-    st.error("Application error: Missing 'RETURNGO_API_KEY' in Streamlit secrets.")
+    st.error("Application error: Missing 'Levis_RETURNGO_API_KEY' in Streamlit secrets.")
     st.stop()
     MY_API_KEY = None
 STORE_URL = "levis-sa.myshopify.com"
@@ -922,7 +922,7 @@ def fetch_rma_list(full: bool = False) -> Tuple[List[dict], bool, Optional[str]]
         for status_val in ACTIVE_STATUSES:
             all_rmas.extend(
                 fetch_returngo_rmas(
-                    api_key=MY_API_KEY,
+                    api_key=MY_API_KEY,  # type: ignore
                     store_url=STORE_URL,
                     status=status_val,
                 )
@@ -941,7 +941,7 @@ def should_refresh_detail(_rma_summary: dict, _since: Optional[datetime] = None)
 def fetch_rma_detail(rma_id: str, force: bool = False) -> Optional[dict]:
     """Compatibility wrapper around single-RMA detail retrieval."""
     _ = force
-    return get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+    return get_rma_by_id(str(MY_API_KEY), STORE_URL, rma_id)
 
 
 def delete_rmas(rma_ids: Set[str]):
@@ -1008,7 +1008,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
     """
     api_key = MY_API_KEY
     if not api_key:
-        st.error("Application error: 'RETURNGO_API_KEY' is not configured in secrets.")
+        st.error("Application error: 'Levis_RETURNGO_API_KEY' is not configured in secrets.")
         return pd.DataFrame()
 
     progress_bar = st.progress(0, text="Starting data sync...")
@@ -1022,12 +1022,12 @@ def fetch_and_cache_data() -> pd.DataFrame:
     for i, status_val in enumerate(ACTIVE_STATUSES):
         # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
-        progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text)
+            progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text) # type: ignore
         logger.info(f"Fetching RMAs with status: {status_val}")
         batch = fetch_returngo_rmas(
             api_key=api_key,
-            store_url=STORE_URL,
-            status=status_val,
+            store_url=STORE_URL, # type: ignore
+            status=status_val, # type: ignore
         )
         all_rmas_list.extend(batch)
 
