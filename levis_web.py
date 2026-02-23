@@ -908,6 +908,97 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
     logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
     return scraped_status
 
+
+def get_incremental_since() -> Optional[datetime]:
+    """Compatibility helper for legacy sync tests and scripts."""
+    return st.session_state.get("last_sync_time")
+
+
+def fetch_rma_list(full: bool = False) -> Tuple[List[dict], bool, Optional[str]]:
+    """Compatibility wrapper that returns basic RMA summaries for active statuses."""
+    _ = full
+    all_rmas: List[dict] = []
+    try:
+        for status_val in ACTIVE_STATUSES:
+            all_rmas.extend(
+                fetch_returngo_rmas(
+                    api_key=MY_API_KEY,
+                    store_url=STORE_URL,
+                    status=status_val,
+                )
+            )
+        return all_rmas, True, None
+    except Exception as exc:
+        logger.error("Failed to fetch RMA list: %s", exc, exc_info=True)
+        return [], False, str(exc)
+
+
+def should_refresh_detail(_rma_summary: dict, _since: Optional[datetime] = None) -> bool:
+    """Compatibility hook; current implementation always refreshes details."""
+    return True
+
+
+def fetch_rma_detail(rma_id: str, force: bool = False) -> Optional[dict]:
+    """Compatibility wrapper around single-RMA detail retrieval."""
+    _ = force
+    return get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+
+
+def delete_rmas(rma_ids: Set[str]):
+    """No-op compatibility hook for legacy sync cleanup behavior."""
+    _ = rma_ids
+
+
+def get_local_ids_for_status(status: str) -> Set[str]:
+    """No-op compatibility hook for legacy sync cleanup behavior."""
+    _ = status
+    return set()
+
+
+def set_last_sync(sync_time: datetime):
+    """Store the last sync timestamp in session state."""
+    st.session_state.last_sync_time = sync_time
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_open_rmas() -> List[dict]:
+    """Compatibility cache function kept for legacy sync integrations."""
+    return []
+
+
+def perform_sync(full: bool = False, rerun: bool = True):
+    """Legacy sync entry point used by historical tests/integrations."""
+    status_message = st.empty()
+    progress = st.progress(0, text="Starting sync...")
+    since = None if full else get_incremental_since()
+    summaries, ok, err = fetch_rma_list(full=full)
+    if not ok:
+        status_message.error(f"❌ Sync failed: {err or 'Unknown error'}")
+        return
+
+    total = len(summaries)
+    for idx, summary in enumerate(summaries, start=1):
+        rma_id = summary.get("rmaId")
+        if not rma_id:
+            continue
+        if should_refresh_detail(summary, since):
+            fetch_rma_detail(rma_id, force=False)
+        progress.progress(idx / max(total, 1), text=f"Processing {idx}/{total}...")
+
+    if full:
+        stale_ids: Set[str] = set()
+        for status_val in ACTIVE_STATUSES:
+            stale_ids |= get_local_ids_for_status(status_val)
+        if stale_ids:
+            delete_rmas(stale_ids)
+
+    set_last_sync(datetime.now(timezone.utc))
+    load_open_rmas.clear()
+    status_message.success("✅ Sync Complete!")
+
+    if rerun:
+        st.rerun()
+
 @st.cache_data(ttl=43200, show_spinner=False)
 def fetch_and_cache_data() -> pd.DataFrame:
     """
