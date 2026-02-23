@@ -728,7 +728,7 @@ def fetch_inbound_events(inbound_id: int) -> Optional[dict]:
         return None
 
     username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
-    password = "70JK3u4z/IxrGdpdSUE4csPf1lg/wgGTcuAgUgbd+j4="
+    password = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
 
     auth_str = f"{username}:{password}"
     encoded_auth_str = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
