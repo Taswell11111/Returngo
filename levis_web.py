@@ -56,6 +56,8 @@ except KeyError:
     st.stop()
     MY_API_KEY = None
 STORE_URL = "levis-sa.myshopify.com"
+PARCELNINJA_USERNAME = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
+PARCELNINJA_PASSWORD = "70JK3u4z/IxrGdpdSUE4csPf1lg/wgGTcuAgUgbd+j4="
 
 # Efficiency controls
 CACHE_EXPIRY_HOURS = 24
@@ -260,6 +262,13 @@ def get_requests_session() -> requests.Session:
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     return session
+
+
+def _build_parcelninja_auth_header() -> str:
+    """Build ParcelNinja Basic auth header from a single shared credential source."""
+    auth_str = f"{PARCELNINJA_USERNAME}:{PARCELNINJA_PASSWORD}"
+    encoded_auth_str = base64.b64encode(auth_str.encode("utf-8")).decode("utf-8")
+    return f"Basic {encoded_auth_str}"
 
 def get_parcel_session() -> requests.Session:
     """Creates a dedicated session for the Parcel Ninja scraper with retries."""
@@ -664,15 +673,9 @@ def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List
     """
     Retrieves inbounds from the ParcelNinja API for a given date range.
     """
-    username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
-    password = "70JK3u4z/IxrGdpdSUE4csPf1lg/wgGTcuAgUgbd+j4="
-
-    auth_str = f"{username}:{password}"
-    encoded_auth_str = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
-
     headers = {
         "Accept": "application/json",
-        "Authorization": f"Basic {encoded_auth_str}"
+        "Authorization": _build_parcelninja_auth_header(),
     }
 
     params = {
@@ -727,15 +730,9 @@ def fetch_inbound_events(inbound_id: int, client_id: str) -> Optional[dict]:
         logger.warning(f"Could not convert inbound_id '{inbound_id}' to an integer for API call.")
         return None
 
-    username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
-    password = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
-
-    auth_str = f"{username}:{password}"
-    encoded_auth_str = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
-
     headers = {
         "Accept": "application/json",
-        "Authorization": f"Basic {encoded_auth_str}",
+        "Authorization": _build_parcelninja_auth_header(),
         "X-Client-Id": client_id
     }
 
