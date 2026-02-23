@@ -647,7 +647,7 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
             continue
         
         detail = fetch_inbound_events(inbound_id)
-        events = detail if detail else []
+        events = (detail or {}).get("events", [])
         
         latest_ev = events[0] if events and isinstance(events, list) else {}
         
@@ -712,23 +712,23 @@ def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List
     return all_inbounds
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_inbound_events(inbound_id: int) -> List[dict]:
+def fetch_inbound_events(inbound_id: int) -> Optional[dict]:
     """
     Retrieves events for a specific inbound from the ParcelNinja API.
     """
     # Add robust validation for inbound_id
     if not inbound_id or pd.isna(inbound_id):
-        return []
+        return None
 
     try:
         # Ensure inbound_id is an integer for the URL
         inbound_id_int = int(inbound_id)
     except (ValueError, TypeError):
         logger.warning(f"Could not convert inbound_id '{inbound_id}' to an integer for API call.")
-        return []
+        return None
 
     username = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
-    password = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
+    password = "70JK3u4z/IxrGdpdSUE4csPf1lg/wgGTcuAgUgbd+j4="
 
     auth_str = f"{username}:{password}"
     encoded_auth_str = base64.b64encode(auth_str.encode('utf-8')).decode('utf-8')
@@ -746,10 +746,10 @@ def fetch_inbound_events(inbound_id: int) -> List[dict]:
         return response.json()
     except requests.exceptions.HTTPError as http_err:
         logger.error(f"HTTP error for inbound {inbound_id_int} events: {http_err}")
-        return []
+        return None
     except Exception as err:
         logger.error(f"Error fetching events for inbound {inbound_id_int}: {err}")
-        return []
+        return None
 
 # ==========================================
 # 6. DATA FETCHING AND CACHING
