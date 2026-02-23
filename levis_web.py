@@ -1232,7 +1232,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         def get_latest_inbound_status(row):
             if row["inbound_id"]:
                 events = fetch_inbound_events(row["inbound_id"])
-                if events:
+                if events and isinstance(events, list):
                     # Events are returned newest first, so the first one is the latest
                     latest_event = events[0]
                     status_description = latest_event.get("description")
