@@ -1227,8 +1227,8 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 if events:
                     # Events are returned newest first, so the first one is the latest
                     latest_event = events[0]
-                    status_description = latest_event.get("status", {}).get("description")
-                    status_timestamp_str = latest_event.get("status", {}).get("timeStamp")
+                    status_description = latest_event.get("description")
+                    status_timestamp_str = latest_event.get("timeStamp")
                     if status_description and status_timestamp_str:
                         try:
                             status_date = datetime.strptime(status_timestamp_str, "%Y%m%d%H%M%S")
@@ -2132,7 +2132,7 @@ def main():
         "Client ID",
         "Inbound Status",
         "Inbound Status Date",
-        "Current Status",
+        "RMA Status",
         "Tracking Number",
         "Tracking Status",
         "Requested date",
@@ -2159,7 +2159,7 @@ def main():
             "client_id": "Client ID",
             "inbound_status": "Inbound Status",
             "inbound_status_date": "Inbound Status Date",
-            "status": "Current Status",
+            "status": "RMA Status",
             "tracking_number": "Tracking Number",
             "tracking_status": "Tracking Status",
             "requested_date": "Requested date",
@@ -2207,7 +2207,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         ),
         "Order": st.column_config.TextColumn("Order"),
         "Customer Name": st.column_config.TextColumn("Customer Name"),
-        "Current Status": st.column_config.TextColumn("Current Status"),
+        "RMA Status": st.column_config.TextColumn("RMA Status"),
         "Tracking Number": st.column_config.LinkColumn("Tracking Number", 
             display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator
             help="Click to track on The Courier Guy portal. ↻ indicates tracking was updated"),
@@ -2350,7 +2350,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         other_failures_mask = df['failures'].str.contains("COURIER_CANCELLED", na=False) | (df['Tracking Status'] == 'No tracking number')
         style_df.loc[other_failures_mask, :] = 'background-color: rgba(220, 38, 38, 0.35); color: #fee2e2;'
 
-        res_actioned_mask = (df['Resolution actioned'] == 'Yes') & (df['Current Status'] == 'Approved')
+        res_actioned_mask = (df['Resolution actioned'] == 'Yes') & (df['RMA Status'] == 'Approved')
         style_df.loc[res_actioned_mask, 'Resolution actioned'] = 'background-color: rgba(253, 224, 71, 0.4);'
 
         return style_df
