@@ -669,17 +669,19 @@ def fetch_inbound_events(inbound_id: int) -> List[dict]:
         "Authorization": f"Basic {encoded_auth_str}"
     }
 
-    url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id}/events"
+    # Ensure inbound_id is an integer for the URL
+    inbound_id_int = int(inbound_id)
+    url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id_int}/events"
     
     try:
         response = requests.get(url, headers=headers)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.HTTPError as http_err:
-        logger.error(f"HTTP error for inbound {inbound_id} events: {http_err}")
+        logger.error(f"HTTP error for inbound {inbound_id_int} events: {http_err}")
         return []
     except Exception as err:
-        logger.error(f"Error fetching events for inbound {inbound_id}: {err}")
+        logger.error(f"Error fetching events for inbound {inbound_id_int}: {err}")
         return []
 
 # ==========================================
