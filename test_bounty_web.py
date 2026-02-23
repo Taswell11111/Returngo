@@ -1203,7 +1203,7 @@ html, body, [class*="css"] {{
 
 #MainMenu, footer {{ visibility: hidden; }}
 .stDeployButton {{ display: none !important; }}
-.block-container {{ padding: 1rem 1.5rem 4rem !important; max-width: 100% !important; }}
+.block-container {{ padding: 3rem 1.5rem 4rem !important; max-width: 100% !important; }}
 
 /* MASTHEAD */
 .masthead {{
