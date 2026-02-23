@@ -658,7 +658,20 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
         detail = fetch_inbound_events(inbound_id, client_id)
         events = (detail or {}).get("events", [])
         
-        latest_ev = events[0] if events and isinstance(events, list) else {}
+        latest_ev: Dict[str, Any] = {}
+        if events and isinstance(events, list):
+            parsed_events = [
+                (ev, _parse_pn_ts(str(ev.get("timeStamp", ""))))
+                for ev in events
+                if isinstance(ev, dict)
+            ]
+            valid_events = [(ev, ts) for ev, ts in parsed_events if ts is not None]
+
+            if valid_events:
+                latest_ev = max(valid_events, key=lambda item: item[1])[0]
+            else:
+                # Fallback to API list ordering when all event timestamps are missing/invalid.
+                latest_ev = events[0] if isinstance(events[0], dict) else {}
         
         client_status_map[client_id] = {
             "inbound_status": latest_ev.get("description") or "-",
