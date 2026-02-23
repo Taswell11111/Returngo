@@ -1023,6 +1023,9 @@ def fetch_and_cache_data() -> pd.DataFrame:
         progress_text = f"Fetching RMAs with status: {status_val}..."
         progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text)
         logger.info(f"Fetching RMAs with status: {status_val}")
+        if not MY_API_KEY:
+            st.error("API key not configured, skipping fetch.")
+            continue
         batch = fetch_returngo_rmas(
             api_key=MY_API_KEY,
             store_url=STORE_URL,
@@ -1038,6 +1041,10 @@ def fetch_and_cache_data() -> pd.DataFrame:
         """
         rma_id = rma_summary.get("rmaId")
         if not rma_id:
+            return None
+
+        if not MY_API_KEY:
+            logger.warning(f"Skipping RMA {rma_id} due to missing API key.")
             return None
 
         if not MY_API_KEY:

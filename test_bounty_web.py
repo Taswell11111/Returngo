@@ -155,10 +155,37 @@ RG_RPS            = 2
 CACHE_EXPIRY_SECS = 43200   # 12 h
 USER_SETTINGS_FILE  = Path("bounty_user_settings.pkl")
 PERFORMANCE_FILE    = Path("bounty_perf_metrics.pkl")
+SYNC_TIMESTAMPS_FILE = Path("bounty_sync_timestamps.pkl")
 
 RATE_LIMIT_HIT  = threading.Event()
 RATE_LIMIT_INFO: Dict[str, Any] = {"remaining": None, "limit": None, "reset": None, "updated_at": None}
 RATE_LIMIT_LOCK = threading.Lock()
+
+# ─────────────────────────────────────────────
+# ②.A TIMESTAMP HELPERS
+# ─────────────────────────────────────────────
+def load_sync_timestamps() -> Dict[str, datetime]:
+    """Loads the store-to-sync-timestamp mapping from a file."""
+    if SYNC_TIMESTAMPS_FILE.exists():
+        try:
+            with open(SYNC_TIMESTAMPS_FILE, "rb") as f:
+                return pickle.load(f)
+        except (pickle.UnpicklingError, EOFError, FileNotFoundError):
+            return {}
+    return {}
+
+
+def save_sync_timestamp(store_key: str):
+    """Updates the sync timestamp for a given store and saves it to a file."""
+    timestamps = load_sync_timestamps()
+    timestamps[store_key] = datetime.now(timezone.utc)
+    try:
+        with open(SYNC_TIMESTAMPS_FILE, "wb") as f:
+            pickle.dump(timestamps, f)
+    except IOError as e:
+        logger.error(f"Failed to save sync timestamp for {store_key}: {e}")
+
+
 
 # ─────────────────────────────────────────────
 # ② UTILITY FUNCTIONS
@@ -809,6 +836,7 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
     metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
     metrics.last_sync_duration = time.time() - sync_start
     _save_file(PERFORMANCE_FILE, metrics)
+    save_sync_timestamp(store_key)
     time.sleep(1)
     return df
 
@@ -1718,6 +1746,38 @@ def render_consolidated_tab():
 
     df_all = pd.concat(all_frames, ignore_index=True)
 
+    # Re-introduce summary table with timestamps
+    st.markdown('<div class="section-label">🏢 Store Sync Status</div>', unsafe_allow_html=True)
+    status_order = ["Pending", "Approved", "Received"]
+    summary = (
+        df_all[df_all["status"].isin(status_order)]
+        .groupby(["Store", "status"])
+        .size()
+        .unstack(fill_value=0)
+        .reindex(columns=status_order, fill_value=0)
+        .reset_index()
+    )
+    summary["Total Open"] = summary[status_order].sum(axis=1)
+
+    timestamps = load_sync_timestamps()
+    store_name_to_key = {v['display_name']: k for k, v in STORE_CONFIG.items()}
+    
+    def get_formatted_timestamp(store_name: str) -> str:
+        store_key = store_name_to_key.get(store_name)
+        if store_key:
+            ts = timestamps.get(store_key)
+            if ts:
+                return ts.strftime("%Y-%m-%d %H:%M")
+        return "Never"
+
+    summary["Last Synced"] = summary["Store"].apply(get_formatted_timestamp)
+    
+    # Reorder columns to have Last Synced after Store
+    cols = summary.columns.tolist()
+    summary = summary[[cols[0], cols[-1]] + cols[1:-1]]
+
+    st.dataframe(summary, width='stretch', hide_index=True)
+
     status_views = [
         ("Pending", lambda d: d["status"].str.lower() == "pending"),
         ("Approved", lambda d: d["status"].str.lower() == "approved"),
@@ -2032,11 +2092,17 @@ def main():
 
         # Search + filters
         st.markdown("---")
-        sc1, sc2 = st.columns([8, 2])
+        sc1, sc2, sc3 = st.columns([6, 2, 2])
         with sc1:
             st.text_input("Search", placeholder="🔍 Search Order, RMA, Tracking, Customer…",
                           label_visibility="collapsed", key="search_query_input")
         with sc2:
+            if st.button(f"🔄 Refresh {cfg['display_name']}", width='stretch'):
+                st.session_state[f"rma_df_{store_key}"] = None
+                st.session_state[f"rma_df_enriched_{store_key}"] = None
+                append_ops_log(f"Refreshing data for {cfg['display_name']}...")
+                st.rerun()
+        with sc3:
             if st.button("📋 Clear All Filters", width='stretch', type="secondary", key="clear_all"):
                 clear_all_filters()
                 st.rerun()
