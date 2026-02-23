@@ -1717,17 +1717,46 @@ def render_consolidated_tab():
         return
 
     df_all = pd.concat(all_frames, ignore_index=True)
-    status_order = ["Pending", "Approved", "Received"]
-    summary = (
-        df_all[df_all["status"].isin(status_order)]
-        .groupby(["Store", "status"]) 
-        .size()
-        .unstack(fill_value=0)
-        .reindex(columns=status_order, fill_value=0)
-        .reset_index()
-    )
-    summary["Total Open"] = summary[status_order].sum(axis=1)
-    st.dataframe(summary, width='stretch', hide_index=True)
+
+    status_views = [
+        ("Pending", lambda d: d["status"].str.lower() == "pending"),
+        ("Approved", lambda d: d["status"].str.lower() == "approved"),
+        ("Received", lambda d: d["status"].str.lower() == "received"),
+        ("No Tracking", lambda d: (
+            d["status"].str.lower().isin(["approved", "received"]) &
+            ((d["tracking_number"] == "") | (d["tracking_number"] == "-"))
+        )),
+        ("Courier Cancelled", lambda d: d["tracking_status"].str.lower().str.contains("courier cancelled", na=False)),
+        ("Submitted to Courier", lambda d: (
+            (d["status"].str.lower() == "approved") &
+            d["tracking_status"].str.lower().str.contains("submitted to courier", na=False)
+        )),
+        ("In Transit", lambda d: d["tracking_status"].str.lower().str.contains("routing delivery|out for delivery", na=False)),
+        ("Delivered", lambda d: (
+            (d["status"].str.lower() == "approved") &
+            d["tracking_status"].str.lower().str.contains("delivered", na=False)
+        )),
+    ]
+
+    st.markdown('<div class="section-label">📦 Consolidated Status Blocks</div>', unsafe_allow_html=True)
+    for row_start in range(0, len(status_views), 4):
+        row_statuses = status_views[row_start:row_start + 4]
+        row_cols = st.columns(4)
+        for idx, (status_name, status_mask) in enumerate(row_statuses):
+            scope = df_all[status_mask(df_all)].copy()
+            total_count = len(scope)
+            by_store = (
+                scope.groupby("Store").size().reindex(
+                    [cfg["display_name"] for cfg in STORE_CONFIG.values()],
+                    fill_value=0,
+                )
+            )
+            with row_cols[idx]:
+                st.metric(status_name, f"{total_count:,}")
+                with st.expander(f"Per store breakdown — {status_name}", expanded=False):
+                    breakdown_df = by_store.reset_index()
+                    breakdown_df.columns = ["Store", "RMA Count"]
+                    st.dataframe(breakdown_df, width='stretch', hide_index=True)
 
     st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
     disp = df_all.copy()
@@ -1964,7 +1993,7 @@ def main():
     counts = compute_counts(df_enriched)
 
     # ── MAIN TABS ─────────────────────────────────
-    tab_rma, tab_inbound, tab_consolidated = st.tabs(["📊 RMA Command Centre", "📦 Inbound Control Centre", "🏢 Consolidated View"])
+    tab_rma, tab_inbound = st.tabs(["📊 RMA Command Centre", "📦 Inbound Control Centre"])
 
     # ─── TAB 1: RMA COMMAND CENTRE ───────────────
     with tab_rma:
@@ -2097,10 +2126,6 @@ def main():
     # ─── TAB 2: INBOUND CONTROL CENTRE ──────────
     with tab_inbound:
         render_inbound_tab(store_key)
-
-    # ─── TAB 3: CONSOLIDATED VIEW ───────────────
-    with tab_consolidated:
-        render_consolidated_tab()
 
     # ── SYNC BAR ─────────────────────────────────
     last = st.session_state.get("last_sync_time")
