@@ -613,8 +613,13 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
     except Exception as e:
         return False, str(e)
 
+def _fmt_pn_ts(ts: Optional[str]) -> str:
+    dt = _parse_pn_ts(ts)
+    return dt.strftime("%Y-%m-%d %H:%M") if dt else "-"
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -> Dict[str, Dict[str, Any]]:
+def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -> Dict[str, Dict[str, str]]:
     """Return latest inbound event status per Parcelninja clientId for a date window."""
     inbounds = fetch_parcelninja_inbounds(start_date, end_date)
     if not inbounds:
@@ -634,7 +639,7 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
         if create_dt and (current_dt is None or create_dt > current_dt):
             latest_inbound_by_client[client_id] = ib
 
-    client_status_map: Dict[str, Dict[str, Any]] = {}
+    client_status_map: Dict[str, Dict[str, str]] = {}
     
     for client_id, summary in latest_inbound_by_client.items():
         inbound_id = summary.get("id")
@@ -646,12 +651,9 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
         
         latest_ev = events[0] if events and isinstance(events, list) else {}
         
-        status_desc = latest_ev.get("description") or "-"
-        status_timestamp = _parse_pn_ts(latest_ev.get("timeStamp"))
-
         client_status_map[client_id] = {
-            "inbound_status": status_desc,
-            "inbound_status_date": status_timestamp,
+            "inbound_status": latest_ev.get("description") or "-",
+            "inbound_update_date": _fmt_pn_ts(latest_ev.get("timeStamp")) if latest_ev else "-",
         }
 
     return client_status_map
@@ -1262,26 +1264,23 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         inbounds_lookup = {}
         for inbound in inbounds:
             try:
-                create_date_str = inbound.get("createDate")
-                if create_date_str:
-                    create_date = datetime.strptime(create_date_str, "%Y%m%d%H%M%S").date()
-                    # Use deliveryInfo.customer, which is more reliable for RMAs
-                    recipient = inbound.get("deliveryInfo", {}).get("customer")
-                    client_id = inbound.get("clientId")
+                create_date_str = str(inbound.get("createDate", ""))
+                if len(create_date_str) >= 8:
+                    create_date = datetime.strptime(create_date_str[:8], "%Y%m%d").date()
+                    recipient = (inbound.get("pickupInfo") or {}).get("recipient") or ""
+                    client_id = inbound.get("clientId", "")
                     if recipient and client_id:
-                        # Normalize names for better matching
                         normalized_recipient = recipient.lower().strip()
-                        # Store the first match found for a given date and name
                         if (create_date, normalized_recipient) not in inbounds_lookup:
-                             inbounds_lookup[(create_date, normalized_recipient)] = client_id
+                            inbounds_lookup[(create_date, normalized_recipient)] = client_id
             except (ValueError, TypeError):
                 continue
 
         def find_client_id(row):
             if pd.notna(row["approved_date"]) and pd.notna(row["customer_name"]):
                 approved_date = row["approved_date"].date()
-                # Normalize full customer name from RMA
-                normalized_customer_name = str(row["customer_name"]).lower().strip()
+                # Match Parcelninja recipient matching used in bounty dashboard
+                normalized_customer_name = str(row["customer_name"]).lower().strip().split(" ")[0]
                 
                 # Look for a match in the lookup
                 return inbounds_lookup.get((approved_date, normalized_customer_name), "-")
@@ -1291,7 +1290,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
         # Now, fetch statuses for all found client_ids in a batch
         df["inbound_status"] = "-"
-        df["inbound_status_date"] = pd.NaT
+        df["inbound_update_date"] = "-"
         
         # Get unique, valid client IDs from the dataframe
         has_client_id = (df["client_id"] != "-") & (df["client_id"].notna())
@@ -1306,12 +1305,12 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             if status_map:
                 # Map the statuses back to the dataframe
                 df.loc[has_client_id, "inbound_status"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_status", "-"))
-                df.loc[has_client_id, "inbound_status_date"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_status_date", pd.NaT))
+                df.loc[has_client_id, "inbound_update_date"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_update_date", "-"))
 
     else:
         df["client_id"] = "-"
         df["inbound_status"] = "-"
-        df["inbound_status_date"] = pd.NaT
+        df["inbound_update_date"] = "-"
 
 
 
@@ -2199,7 +2198,7 @@ def main():
         "Customer Name",
         "Client ID",
         "Inbound Status",
-        "Inbound Status Date",
+        "Inbound update Date",
         "RMA Status",
         "Tracking Number",
         "Tracking Status",
@@ -2226,7 +2225,7 @@ def main():
             "customer_name": "Customer Name",
             "client_id": "Client ID",
             "inbound_status": "Inbound Status",
-            "inbound_status_date": "Inbound Status Date",
+            "inbound_update_date": "Inbound update Date",
             "status": "RMA Status",
             "tracking_number": "Tracking Number",
             "tracking_status": "Tracking Status",
@@ -2242,7 +2241,7 @@ def main():
         })
         
         # Format dates
-        for col in ["Requested date", "Approved date", "Received date", "Inbound Status Date"]:
+        for col in ["Requested date", "Approved date", "Received date"]:
             if col in display_df.columns:
                 display_df[col] = display_df[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
         
@@ -2277,7 +2276,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         "Customer Name": st.column_config.TextColumn("Customer Name"),
         "Client ID": st.column_config.TextColumn("Client ID"),
         "Inbound Status": st.column_config.TextColumn("Inbound Status"),
-        "Inbound Status Date": st.column_config.TextColumn("Inbound Status Date"),
+        "Inbound update Date": st.column_config.TextColumn("Inbound update Date"),
         "RMA Status": st.column_config.TextColumn("RMA Status"),
         "Tracking Number": st.column_config.LinkColumn("Tracking Number", 
             display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator
