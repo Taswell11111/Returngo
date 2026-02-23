@@ -1341,7 +1341,7 @@ def show_rma_actions_dialog(row_data: pd.Series, store_key: str):
         if st.button("Submit Tracking Update"):
             if not shipment_id:
                 st.error("No shipment ID found.")
-            elif new_tn.strip():
+            elif new_tn and new_tn.strip():
                 ok, msg = push_tracking_update(store_key, rma_id, shipment_id, new_tn)
                 if ok:
                     st.success(f"Tracking updated to {new_tn}")
