@@ -384,7 +384,7 @@ def rg_headers(store_key: str) -> dict:
     }
 
 
-def fetch_returngo_rmas(store_key: str, status: Optional[str] = None, max_pages: int = 9999) -> List[dict]:
+def fetch_returngo_rmas(store_key: str, status: Optional[str] = None, since_dt: Optional[datetime] = None, max_pages: int = 9999) -> List[dict]:
     all_rmas: List[dict] = []
     session = get_requests_session()
     page, cursor = 1, None
@@ -396,6 +396,10 @@ def fetch_returngo_rmas(store_key: str, status: Optional[str] = None, max_pages:
             params["cursor"] = cursor
         if status:
             params["status"] = status
+        if since_dt:
+            # Overlap to prevent missing records at the boundary
+            since_dt_overlap = since_dt - timedelta(minutes=15)
+            params["rma_updated_at"] = f"gte:{since_dt_overlap.isoformat()}"
 
         try:
             t0 = time.time()
@@ -781,45 +785,47 @@ def _update_perf(api_time: float):
     _save_file(PERFORMANCE_FILE, metrics)
 
 # ─────────────────────────────────────────────
-# ⑩ DATA FETCHING & CACHING (per store)
+# ⑩ DATA FETCHING, CACHING & SYNCING
 # ─────────────────────────────────────────────
+def _process_rma_for_df(rma_summary: dict, store_key: str) -> Optional[dict]:
+    """Helper to fetch details for a single RMA and structure it for the DataFrame."""
+    rma_id = rma_summary.get("rmaId")
+    if not rma_id:
+        return None
+    detail = get_rma_by_id(store_key, rma_id) or rma_summary
+    status  = safe_get(detail, "rmaSummary.status") or detail.get("status", "")
+    courier_status = None
+    if status.lower() in ("approved", "received"):
+        courier_status = get_shipment_status(detail)
+    return {
+        "rma_id":        rma_id,
+        "store_key":     store_key,
+        "status":        status,
+        "created_at":    safe_parse_date_iso(detail.get("createdAt")),
+        "json_data":     detail,
+        "courier_status": courier_status,
+    }
+
+
 @st.cache_data(ttl=CACHE_EXPIRY_SECS, show_spinner=False)
 def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
     """
-    Fetch all active RMAs for a store from ReturnGO, enrich with Parcelninja
-    inbound cross-reference and courier status. Cached for 12h.
+    Performs a FULL data fetch for a store. Fetches all active RMAs, enriches them,
+    and returns a DataFrame. This function is cached for 12 hours.
     """
     sync_start = time.time()
     all_rmas: List[dict] = []
     progress = st.progress(0, text=f"Syncing {STORE_CONFIG[store_key]['display_name']}…")
 
     for i, status in enumerate(ACTIVE_RG_STATUSES):
-        progress.progress((i + 1) / (len(ACTIVE_RG_STATUSES) + 1), text=f"Fetching {status} RMAs…")
+        progress.progress((i + 1) / (len(ACTIVE_RG_STATUSES) + 1), text=f"Fetching all {status} RMAs…")
         batch = fetch_returngo_rmas(store_key, status=status)
         all_rmas.extend(batch)
-
-    def process_rma(rma_summary: dict) -> Optional[dict]:
-        rma_id = rma_summary.get("rmaId")
-        if not rma_id:
-            return None
-        detail = get_rma_by_id(store_key, rma_id) or rma_summary
-        status  = safe_get(detail, "rmaSummary.status") or detail.get("status", "")
-        courier_status = None
-        if status.lower() in ("approved", "received"):
-            courier_status = get_shipment_status(detail)
-        return {
-            "rma_id":        rma_id,
-            "store_key":     store_key,
-            "status":        status,
-            "created_at":    safe_parse_date_iso(detail.get("createdAt")),
-            "json_data":     detail,
-            "courier_status": courier_status,
-        }
 
     progress.progress(0.5, text=f"Processing {len(all_rmas)} RMA details…")
     results: List[dict] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-        futures = {ex.submit(process_rma, r): r for r in all_rmas}
+        futures = {ex.submit(_process_rma_for_df, r, store_key): r for r in all_rmas}
         for idx, fut in enumerate(concurrent.futures.as_completed(futures)):
             result = fut.result()
             if result:
@@ -840,6 +846,69 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
     time.sleep(1)
     return df
 
+
+def perform_incremental_sync(store_key: str):
+    """Fetches only updated RMAs and merges them into the existing dataframe."""
+    df_key = f"rma_df_{store_key}"
+
+    # 1. Check for existing data and last sync time
+    existing_df = st.session_state.get(df_key)
+    last_sync = load_sync_timestamps().get(store_key)
+
+    if existing_df is None or last_sync is None:
+        append_ops_log("Cannot perform incremental sync. Please do a Full Refresh first.")
+        st.warning("No base data to update. Please perform a 'Full Refresh' first.")
+        return
+
+    append_ops_log(f"Starting incremental sync for {STORE_CONFIG[store_key]['display_name']} since {last_sync.strftime('%H:%M:%S')}...")
+    progress = st.progress(0, text=f"Fetching updates for {STORE_CONFIG[store_key]['display_name']}...")
+
+    # 2. Fetch updated RMA summaries
+    updated_rmas_list = []
+    for i, status in enumerate(ACTIVE_RG_STATUSES):
+        progress.progress((i + 1) / (len(ACTIVE_RG_STATUSES) + 1), text=f"Checking for {status} updates…")
+        batch = fetch_returngo_rmas(store_key, status=status, since_dt=last_sync)
+        updated_rmas_list.extend(batch)
+
+    if not updated_rmas_list:
+        progress.progress(1.0, text="No updates found.")
+        append_ops_log("No new updates found.")
+        save_sync_timestamp(store_key) # Still update timestamp to show we checked
+        time.sleep(1)
+        progress.empty()
+        return
+
+    # 3. Process updated RMAs to get full details
+    progress.progress(0.5, text=f"Processing {len(updated_rmas_list)} updated RMA details…")
+    updated_results: List[dict] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+        futures = {ex.submit(_process_rma_for_df, r, store_key): r for r in updated_rmas_list}
+        for idx, fut in enumerate(concurrent.futures.as_completed(futures)):
+            result = fut.result()
+            if result:
+                updated_results.append(result)
+            progress.progress(0.5 + (idx + 1) / max(len(updated_rmas_list), 1) * 0.5,
+                               text=f"Processing updates… ({idx+1}/{len(updated_rmas_list)})")
+
+    if not updated_results:
+        progress.progress(1.0, text="Processing complete. No changes.")
+        append_ops_log("Finished incremental sync. No data changed after detail fetch.")
+        save_sync_timestamp(store_key)
+        return
+
+    # 4. Merge with existing dataframe
+    update_df = pd.DataFrame(updated_results)
+    updated_rma_ids = update_df["rma_id"].tolist()
+    df_without_updates = existing_df[~existing_df["rma_id"].isin(updated_rma_ids)]
+    merged_df = pd.concat([df_without_updates, update_df], ignore_index=True)
+
+    # 5. Update session state
+    st.session_state[df_key] = merged_df
+    st.session_state[f"rma_df_enriched_{store_key}"] = None # Invalidate enriched version
+    save_sync_timestamp(store_key)
+    progress.progress(1.0, text="Sync complete!")
+    append_ops_log(f"Incremental sync complete. Merged {len(update_df)} updates.")
+    time.sleep(1)
 
 def force_courier_refresh(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
@@ -1719,14 +1788,25 @@ def render_inbound_tab(store_key: str):
 def render_consolidated_tab():
     st.markdown('<div class="section-label">🏢 Consolidated RMA Primary Statuses (All Stores)</div>', unsafe_allow_html=True)
 
-    if st.button("🔄 Load / Refresh All Stores", key="refresh_all_stores", type="primary"):
-        with st.spinner("Refreshing all stores for consolidated view…"):
-            for sk in STORE_CONFIG:
-                st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
-                st.session_state[f"rma_df_enriched_{sk}"] = None
-        st.session_state["last_sync_time"] = datetime.now(timezone.utc)
-        append_ops_log("Consolidated refresh completed for all stores")
-        st.rerun()
+    c1, c2, c_spacer = st.columns([2, 2, 6])
+    with c1:
+        if st.button("🔄 Load / Refresh All Stores", key="refresh_all_stores", type="primary", use_container_width=True):
+            with st.spinner("Refreshing all stores for consolidated view…"):
+                for sk in STORE_CONFIG:
+                    st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
+                    st.session_state[f"rma_df_enriched_{sk}"] = None
+            st.session_state["last_sync_time"] = datetime.now(timezone.utc)
+            append_ops_log("Consolidated refresh completed for all stores")
+            st.rerun()
+    with c2:
+        if st.button("⚙️ Sync All Updates", key="sync_all_updates", use_container_width=True):
+            with st.spinner("Incrementally syncing all stores..."):
+                for sk in STORE_CONFIG:
+                    # This function will show its own progress bar, so this spinner is a fallback
+                    perform_incremental_sync(sk)
+            append_ops_log("Incremental sync for all stores completed.")
+            st.rerun()
+
 
     all_frames: List[pd.DataFrame] = []
     for sk, scfg in STORE_CONFIG.items():
@@ -1967,6 +2047,11 @@ def main():
             st.session_state[f"rma_df_{store_key}"] = None
             st.session_state[f"rma_df_enriched_{store_key}"] = None
             append_ops_log(f"Cache cleared for {cfg['display_name']}.")
+            st.rerun()
+        
+        if st.button("⚙️ Sync Updates", width='stretch', help="Fetch only data updated since the last sync."):
+            with st.spinner(f"Fetching updates for {cfg['display_name']}..."):
+                perform_incremental_sync(store_key)
             st.rerun()
 
         if st.button("🚚 Refresh Courier Status", width='stretch'):
