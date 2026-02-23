@@ -2242,7 +2242,7 @@ def main():
         })
         
         # Format dates
-        for col in ["Requested date", "Approved date", "Received date"]:
+        for col in ["Requested date", "Approved date", "Received date", "Inbound Status Date"]:
             if col in display_df.columns:
                 display_df[col] = display_df[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
         
@@ -2275,6 +2275,9 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         ),
         "Order": st.column_config.TextColumn("Order"),
         "Customer Name": st.column_config.TextColumn("Customer Name"),
+        "Client ID": st.column_config.TextColumn("Client ID"),
+        "Inbound Status": st.column_config.TextColumn("Inbound Status"),
+        "Inbound Status Date": st.column_config.TextColumn("Inbound Status Date"),
         "RMA Status": st.column_config.TextColumn("RMA Status"),
         "Tracking Number": st.column_config.LinkColumn("Tracking Number", 
             display_text=r"(OPT-[^↻\s]*)",  # Updated regex to handle update indicator
