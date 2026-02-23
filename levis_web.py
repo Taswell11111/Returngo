@@ -1006,7 +1006,8 @@ def fetch_and_cache_data() -> pd.DataFrame:
     and courier statuses, and caches the resulting DataFrame for 12 hours.
     This is the primary data source for the application.
     """
-    if not MY_API_KEY:
+    api_key = MY_API_KEY
+    if not api_key:
         st.error("Application error: 'RETURNGO_API_KEY' is not configured in secrets.")
         return pd.DataFrame()
 
@@ -1023,11 +1024,8 @@ def fetch_and_cache_data() -> pd.DataFrame:
         progress_text = f"Fetching RMAs with status: {status_val}..."
         progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text)
         logger.info(f"Fetching RMAs with status: {status_val}")
-        if not MY_API_KEY:
-            st.error("API key not configured, skipping fetch.")
-            continue
         batch = fetch_returngo_rmas(
-            api_key=MY_API_KEY,
+            api_key=api_key,
             store_url=STORE_URL,
             status=status_val,
         )
@@ -1043,16 +1041,8 @@ def fetch_and_cache_data() -> pd.DataFrame:
         if not rma_id:
             return None
 
-        if not MY_API_KEY:
-            logger.warning(f"Skipping RMA {rma_id} due to missing API key.")
-            return None
-
-        if not MY_API_KEY:
-            logger.warning(f"Skipping RMA {rma_id} due to missing API key.")
-            return None
-
         # Fetch full RMA details
-        rma_detail = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+        rma_detail = get_rma_by_id(api_key, STORE_URL, rma_id)
         if not rma_detail:
             # Fallback to summary data if detail fetch fails
             rma_detail = rma_summary
