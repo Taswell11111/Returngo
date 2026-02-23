@@ -642,7 +642,7 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
             continue
         
         detail = fetch_inbound_events(inbound_id)
-        events = (detail or {}).get("events", [])
+        events = detail if detail else []
         
         latest_ev = events[0] if events and isinstance(events, list) else {}
         
