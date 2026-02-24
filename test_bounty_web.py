@@ -93,7 +93,7 @@ STORE_CONFIG: Dict[str, dict] = {
         "pn_username":   "ENgsxyMbeqVGvGzTCpVdkZmsjz/VCDeF+NWHlRk3Hk0=",
         "pn_password":   "EuoTNvCvp5imhOR2TZDe/fnKDxfoPK+EORSqfGvafZk=",
         "pn_store_id":   "7b0fb2ac-51bd-47ea-847e-cfb1584b4aa2",
-        "icon":          "🔧",
+        "icon":          "",
     },
     "hurley": {
         "display_name":  "Hurley",
@@ -103,7 +103,7 @@ STORE_CONFIG: Dict[str, dict] = {
         "pn_username":   "CtAAy94MhKTJClgAwEfQL9LfkM14CegkeUbpBfhwt68=",
         "pn_password":   "AmlbcKtg1WQsLuivLpjyOTVizNrijZiXY6vVJoT5a1U=",
         "pn_store_id":   "a504304c-ad27-4b9b-8625-92a314498e64",
-        "icon":          "🌊",
+        "icon":          "",
     },
     "jeep": {
         "display_name":  "Jeep Apparel",
@@ -113,7 +113,7 @@ STORE_CONFIG: Dict[str, dict] = {
         "pn_username":   "+w3K5hLq56MQ4ijqFH78lV0xQCTTzP9mNAqToCUL9Cw=",
         "pn_password":   "l2+ozGqsA6PX7MSHrl4OMwZRTieKzUpJVWv/WYye8iA=",
         "pn_store_id":   "80f123d6-f9de-45b9-938c-61c0a358f205",
-        "icon":          "🚙",
+        "icon":          "",
     },
     "reebok": {
         "display_name":  "Reebok",
@@ -123,7 +123,7 @@ STORE_CONFIG: Dict[str, dict] = {
         "pn_username":   "9oZ10dMWlyQpEmS0Kw6xhIcKYXw8lB2az3Q0Zb+KBAw=",
         "pn_password":   "Cq/Zn86P7FT3EN0C5qzOewAQssyvrDSbkzmQBSAOrMY=",
         "pn_store_id":   "963f57af-6f46-4d6d-b07c-dc4aa684cdfa",
-        "icon":          "👟",
+        "icon":          "",
     },
     "superdry": {
         "display_name":  "Superdry",
@@ -133,7 +133,7 @@ STORE_CONFIG: Dict[str, dict] = {
         "pn_username":   "zcUrzwFh2QwtH1yEJixFXtUA4XGQyx2wbNVLpYTzZ8M=",
         "pn_password":   "92Av8tHsbq2XLEZZeRwYNsPFSkca+dD1cwRQs79rooM=",
         "pn_store_id":   "b112948b-0390-4833-8f41-47f997c5382c",
-        "icon":          "🧥",
+        "icon":          "",
     },
 }
 
@@ -688,9 +688,11 @@ def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_d
         detail = _fetch_pn_inbound_events(store_key, inbound_id)
         events = (detail or {}).get("events", [])
         latest_ev = events[0] if events else {}
+        delivery_info = (detail or {}).get("deliveryInfo", {}) or {}
         client_status_map[client_id] = {
             "inbound_status": latest_ev.get("description") or "-",
             "inbound_update_date": _fmt_pn_ts(latest_ev.get("timeStamp")) if latest_ev else "-",
+            "recipient_name": delivery_info.get("customer") or "-",
         }
 
     return client_status_map
@@ -784,6 +786,10 @@ def _update_perf(api_time: float):
         metrics.avg_response_time = sum(metrics.api_call_times) / len(metrics.api_call_times)
     _save_file(PERFORMANCE_FILE, metrics)
 
+
+def set_current_activity(message: str):
+    st.session_state["current_activity"] = message
+
 # ─────────────────────────────────────────────
 # ⑩ DATA FETCHING, CACHING & SYNCING
 # ─────────────────────────────────────────────
@@ -814,6 +820,7 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
     and returns a DataFrame. This function is cached for 12 hours.
     """
     sync_start = time.time()
+    set_current_activity(f"Full refresh running for {STORE_CONFIG[store_key]['display_name']}")
     all_rmas: List[dict] = []
     progress = st.progress(0, text=f"Syncing {STORE_CONFIG[store_key]['display_name']}…")
 
@@ -834,6 +841,7 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
                                text=f"Processing… ({idx+1}/{len(all_rmas)})")
 
     progress.progress(1.0, text="Sync complete!")
+    set_current_activity(f"Idle · {STORE_CONFIG[store_key]['display_name']} sync complete")
 
     if not results:
         return pd.DataFrame()
@@ -861,6 +869,7 @@ def perform_incremental_sync(store_key: str):
         return
 
     append_ops_log(f"Starting incremental sync for {STORE_CONFIG[store_key]['display_name']} since {last_sync.strftime('%H:%M:%S')}...")
+    set_current_activity(f"Incremental sync running for {STORE_CONFIG[store_key]['display_name']}")
     progress = st.progress(0, text=f"Fetching updates for {STORE_CONFIG[store_key]['display_name']}...")
 
     # 2. Fetch updated RMA summaries
@@ -872,6 +881,7 @@ def perform_incremental_sync(store_key: str):
 
     if not updated_rmas_list:
         progress.progress(1.0, text="No updates found.")
+        set_current_activity(f"Idle · No updates for {STORE_CONFIG[store_key]['display_name']}")
         append_ops_log("No new updates found.")
         save_sync_timestamp(store_key) # Still update timestamp to show we checked
         time.sleep(1)
@@ -892,6 +902,7 @@ def perform_incremental_sync(store_key: str):
 
     if not updated_results:
         progress.progress(1.0, text="Processing complete. No changes.")
+        set_current_activity(f"Idle · No detail changes for {STORE_CONFIG[store_key]['display_name']}")
         append_ops_log("Finished incremental sync. No data changed after detail fetch.")
         save_sync_timestamp(store_key)
         return
@@ -907,6 +918,7 @@ def perform_incremental_sync(store_key: str):
     st.session_state[f"rma_df_enriched_{store_key}"] = None # Invalidate enriched version
     save_sync_timestamp(store_key)
     progress.progress(1.0, text="Sync complete!")
+    set_current_activity(f"Idle · Incremental sync complete for {STORE_CONFIG[store_key]['display_name']}")
     append_ops_log(f"Incremental sync complete. Merged {len(update_df)} updates.")
     time.sleep(1)
 
@@ -990,6 +1002,7 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
 
     df["inbound_status"] = "-"
     df["inbound_update_date"] = "-"
+    df["recipient_name"] = "-"
     try:
         non_blank_client = df["client_id"].astype(str).str.strip().replace("", "-")
         has_client = non_blank_client.ne("-")
@@ -1005,6 +1018,9 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
                 )
                 df.loc[has_client, "inbound_update_date"] = non_blank_client[has_client].map(
                     lambda c: (status_map.get(c) or {}).get("inbound_update_date", "-")
+                )
+                df.loc[has_client, "recipient_name"] = non_blank_client[has_client].map(
+                    lambda c: (status_map.get(c) or {}).get("recipient_name", "-")
                 )
     except Exception as e:
         logger.warning(f"[PN Inbound Status Map] {store_key}: {e}")
@@ -1175,14 +1191,14 @@ def inject_css(accent: str, accent_dark: str):
 @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600&display=swap');
 
 :root {{
-    --bg:        #0c0e13;
-    --bg2:       #121520;
-    --bg3:       #181c28;
-    --border:    #1e2435;
-    --border2:   #252d42;
-    --text:      #dde3ef;
-    --muted:     #6b7a99;
-    --dim:       #4a5370;
+    --bg:        #f5f7fb;
+    --bg2:       #ffffff;
+    --bg3:       #f8fafc;
+    --border:    #d9e2ef;
+    --border2:   #cbd5e1;
+    --text:      #0f172a;
+    --muted:     #475569;
+    --dim:       #64748b;
     --accent:    {accent};
     --accent-dk: {accent_dark};
     --green:     #10b981;
@@ -1354,7 +1370,7 @@ html, body, [class*="css"] {{
 button[kind="primary"] {{
     background: var(--accent) !important;
     border-color: var(--accent) !important;
-    color: #000 !important;
+    color: #0f172a !important;
     font-weight: 700 !important;
 }}
 
@@ -1377,7 +1393,7 @@ div[data-testid="stExpander"] {{
 
 .api-panel {{ background:var(--bg3); border:1px solid var(--border2); border-radius:8px; padding:12px; margin-bottom:10px; }}
 .api-panel h3 {{ color:var(--accent); font-family:var(--mono); font-size:0.82rem; text-transform:uppercase; letter-spacing:0.08em; margin-bottom:8px; }}
-.api-setting {{ margin-bottom:8px; padding:7px 9px; background:rgba(0,0,0,0.2); border-radius:5px; }}
+.api-setting {{ margin-bottom:8px; padding:7px 9px; background:#eef2ff; border-radius:5px; }}
 .api-setting-label {{ color:var(--muted); font-family:var(--mono); font-size:0.65rem; text-transform:uppercase; letter-spacing:0.08em; }}
 .api-setting-value {{ color:var(--accent); font-family:var(--mono); font-weight:600; font-size:0.78rem; }}
 
@@ -1785,28 +1801,49 @@ def render_inbound_tab(store_key: str):
 
 
 
-def render_consolidated_tab():
-    st.markdown('<div class="section-label">🏢 Consolidated RMA Primary Statuses (All Stores)</div>', unsafe_allow_html=True)
+def ensure_consolidated_data_loaded():
+    missing = [sk for sk in STORE_CONFIG if st.session_state.get(f"rma_df_{sk}") is None]
+    if not missing:
+        return
+    set_current_activity("Loading consolidated data for all stores")
+    with st.spinner("Loading consolidated data for all stores…"):
+        for sk in STORE_CONFIG:
+            st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
+            st.session_state[f"rma_df_enriched_{sk}"] = None
+    st.session_state["last_sync_time"] = datetime.now(timezone.utc)
+    set_current_activity("Idle · Consolidated data loaded")
+    append_ops_log("Consolidated data auto-loaded for all stores")
 
-    c1, c2, c_spacer = st.columns([2, 2, 6])
+
+def render_consolidated_tab():
+    st.markdown('<div class="section-label">Consolidated RMA Primary Statuses (All Stores)</div>', unsafe_allow_html=True)
+
+    c1, c2, c3 = st.columns([2, 2, 3])
     with c1:
-        if st.button("🔄 Load / Refresh All Stores", key="refresh_all_stores", type="primary", use_container_width=True):
+        if st.button("Refresh All Stores", key="refresh_all_stores", type="primary", use_container_width=True):
+            set_current_activity("Refreshing all stores for consolidated view")
             with st.spinner("Refreshing all stores for consolidated view…"):
                 for sk in STORE_CONFIG:
                     st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
                     st.session_state[f"rma_df_enriched_{sk}"] = None
             st.session_state["last_sync_time"] = datetime.now(timezone.utc)
+            set_current_activity("Idle · Consolidated refresh completed")
             append_ops_log("Consolidated refresh completed for all stores")
             st.rerun()
     with c2:
-        if st.button("⚙️ Sync All Updates", key="sync_all_updates", use_container_width=True):
+        if st.button("Sync All Updates", key="sync_all_updates", use_container_width=True):
+            set_current_activity("Incremental sync for all stores")
             with st.spinner("Incrementally syncing all stores..."):
                 for sk in STORE_CONFIG:
-                    # This function will show its own progress bar, so this spinner is a fallback
                     perform_incremental_sync(sk)
+            set_current_activity("Idle · Incremental sync for all stores completed")
             append_ops_log("Incremental sync for all stores completed.")
             st.rerun()
-
+    with c3:
+        if st.button("Clear consolidated filters", key="clear_cons_filters", use_container_width=True):
+            st.session_state["consolidated_status_filter"] = "All"
+            st.session_state["consolidated_store_filter"] = []
+            st.rerun()
 
     all_frames: List[pd.DataFrame] = []
     for sk, scfg in STORE_CONFIG.items():
@@ -1820,14 +1857,14 @@ def render_consolidated_tab():
         enr["Store"] = scfg["display_name"]
         all_frames.append(enr)
 
-    if not all_frames:
-        st.info("No consolidated data loaded yet. Click **Load / Refresh All Stores**.")
+    valid_frames = [f for f in all_frames if not f.empty]
+    if not valid_frames:
+        st.info("No consolidated data loaded yet.")
         return
 
-    df_all = pd.concat(all_frames, ignore_index=True)
+    df_all = pd.concat(valid_frames, ignore_index=True)
 
-    # Re-introduce summary table with timestamps
-    st.markdown('<div class="section-label">🏢 Store Sync Status</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-label">Store Sync Status</div>', unsafe_allow_html=True)
     status_order = ["Pending", "Approved", "Received"]
     summary = (
         df_all[df_all["status"].isin(status_order)]
@@ -1841,7 +1878,7 @@ def render_consolidated_tab():
 
     timestamps = load_sync_timestamps()
     store_name_to_key = {v['display_name']: k for k, v in STORE_CONFIG.items()}
-    
+
     def get_formatted_timestamp(store_name: str) -> str:
         store_key = store_name_to_key.get(store_name)
         if store_key:
@@ -1851,11 +1888,8 @@ def render_consolidated_tab():
         return "Never"
 
     summary["Last Synced"] = summary["Store"].apply(get_formatted_timestamp)
-    
-    # Reorder columns to have Last Synced after Store
     cols = summary.columns.tolist()
     summary = summary[[cols[0], cols[-1]] + cols[1:-1]]
-
     st.dataframe(summary, width='stretch', hide_index=True)
 
     status_views = [
@@ -1878,7 +1912,7 @@ def render_consolidated_tab():
         )),
     ]
 
-    st.markdown('<div class="section-label">📦 Consolidated Status Blocks</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-label">Consolidated Status Blocks</div>', unsafe_allow_html=True)
     for row_start in range(0, len(status_views), 4):
         row_statuses = status_views[row_start:row_start + 4]
         row_cols = st.columns(4)
@@ -1893,16 +1927,34 @@ def render_consolidated_tab():
             )
             with row_cols[idx]:
                 st.metric(status_name, f"{total_count:,}")
-                with st.expander(f"Per store breakdown — {status_name}", expanded=False):
-                    breakdown_df = by_store.reset_index()
-                    breakdown_df.columns = ["Store", "RMA Count"]
-                    st.dataframe(breakdown_df, width='stretch', hide_index=True)
+                breakdown_df = by_store.reset_index()
+                breakdown_df.columns = ["Store", "RMA Count"]
+                st.dataframe(breakdown_df, width='stretch', hide_index=True)
+                for _, r in breakdown_df.iterrows():
+                    if st.button(f"{r['Store']}: {int(r['RMA Count'])}", key=f"cons_{status_name}_{r['Store']}", width='stretch'):
+                        st.session_state["consolidated_status_filter"] = status_name
+                        st.session_state["consolidated_store_filter"] = [r["Store"]]
+                        st.rerun()
 
-    st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-label">Consolidated Data Table</div>', unsafe_allow_html=True)
+    active_status = st.session_state.get("consolidated_status_filter", "All")
+    active_stores = st.session_state.get("consolidated_store_filter", [])
+
+    if active_status != "All":
+        matcher = dict(status_views).get(active_status)
+        if matcher is not None:
+            df_all = df_all[matcher(df_all)]
+    if active_stores:
+        df_all = df_all[df_all["Store"].isin(active_stores)]
+
     disp = df_all.copy()
     disp.insert(0, "No", range(1, len(disp) + 1))
+    disp["Customer Name"] = disp.apply(
+        lambda r: f"{r.get('customer_name', '-') } | Recipient: {r.get('recipient_name', '-') }" if str(r.get('recipient_name', '-')).strip() not in ('', '-') else str(r.get('customer_name', '-')),
+        axis=1,
+    )
     disp = disp.rename(columns={
-        "rma_id": "RMA ID", "order_name": "Order", "customer_name": "Customer Name",
+        "rma_id": "RMA ID", "order_name": "Order",
         "client_id": "Client ID", "inbound_status": "Inbound Status", "inbound_update_date": "Inbound update Date", "status": "Current Status",
         "tracking_number": "Tracking Number", "tracking_status": "Tracking Status",
         "requested_date": "Requested date", "approved_date": "Approved date", "received_date": "Received date",
@@ -1926,7 +1978,16 @@ def render_consolidated_tab():
         lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-")
     disp["Tracking Number"] = disp["Tracking Number"].apply(create_tracking_url)
 
-    st.dataframe(disp[display_cols], width='stretch', hide_index=True, height=680)
+    st.dataframe(
+        disp[display_cols],
+        width='stretch',
+        hide_index=True,
+        height=680,
+        column_config={
+            "RMA ID": st.column_config.LinkColumn("RMA ID", display_text=r"rmaid=([^&]*)"),
+            "Tracking Number": st.column_config.LinkColumn("Tracking Number", display_text=r"ref=([^&]*)"),
+        },
+    )
     st.download_button(
         "⬇️ Download consolidated CSV",
         dataframe_to_csv_bytes(disp[display_cols]),
@@ -1935,13 +1996,14 @@ def render_consolidated_tab():
         key="dl_consolidated",
     )
 
+
 # ─────────────────────────────────────────────
 # ⑲ SESSION STATE INIT
 # ─────────────────────────────────────────────
 def init_state():
     defaults = {
         "active_store":     "diesel",
-        "active_workspace": "store",
+        "active_workspace": "consolidated",
         "active_filters":   set(),
         "ops_log":          [],
         "last_sync_time":   None,
@@ -1954,6 +2016,9 @@ def init_state():
         "user_settings":    _load_file(USER_SETTINGS_FILE, UserSettings),
         "performance_metrics": _load_file(PERFORMANCE_FILE, PerformanceMetrics),
         "disconnected":     False,
+        "current_activity": "Idle",
+        "consolidated_status_filter": "All",
+        "consolidated_store_filter": [],
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1996,25 +2061,19 @@ def main():
     with st.sidebar:
         st.markdown("### 🏢 Bounty Brands")
 
-        workspace_mode = st.radio(
-            "Workspace",
-            options=["Store View", "Consolidated View"],
-            index=0 if st.session_state.get("active_workspace", "store") == "store" else 1,
-            help="Consolidated View gives a high-level overview across all five brands.",
-        )
-        selected_workspace = "store" if workspace_mode == "Store View" else "consolidated"
-        if selected_workspace != st.session_state.get("active_workspace"):
-            st.session_state["active_workspace"] = selected_workspace
-            st.session_state["active_filters"] = set()
-            st.rerun()
+        consolidated_active = st.session_state.get("active_workspace", "consolidated") == "consolidated"
+        if st.button("Consolidated View", key="nav_consolidated", width='stretch', type="primary" if consolidated_active else "secondary"):
+            if st.session_state.get("active_workspace") != "consolidated":
+                st.session_state["active_workspace"] = "consolidated"
+                st.session_state["active_filters"] = set()
+                st.rerun()
 
         st.markdown("---")
 
         for sk, scfg in STORE_CONFIG.items():
             is_active = sk == store_key and st.session_state.get("active_workspace", "store") == "store"
-            btn_label = f'{scfg["icon"]} {scfg["display_name"]}'
             btn_type  = "primary" if is_active else "secondary"
-            if st.button(btn_label, key=f"nav_{sk}", width='stretch', type=btn_type):
+            if st.button(scfg["display_name"], key=f"nav_{sk}", width='stretch', type=btn_type):
                 if sk != st.session_state["active_store"] or st.session_state.get("active_workspace") != "store":
                     st.session_state["active_store"] = sk
                     st.session_state["active_workspace"] = "store"
@@ -2088,8 +2147,8 @@ def main():
         st.markdown("**📋 Activity Log**")
         log_txt = "\n".join(st.session_state.get("ops_log", [])[-20:]) or "No activity yet."
         st.markdown(
-            f'<div style="background:#0a0a0a;color:#00ff00;padding:10px;border-radius:5px;'
-            f'font-family:monospace;font-size:11px;max-height:200px;overflow-y:auto;border:1px solid #00ff00;">'
+            f'<div style="background:#f8fafc;color:#0f172a;padding:10px;border-radius:8px;'
+            f'font-family:monospace;font-size:11px;max-height:200px;overflow-y:auto;border:1px solid #cbd5e1;">'
             f'<pre style="margin:0">{html_lib.escape(log_txt)}</pre></div>',
             unsafe_allow_html=True,
         )
@@ -2103,7 +2162,7 @@ def main():
 
     # ── MASTHEAD ─────────────────────────────────
     now_str = datetime.now().strftime("%d %b %Y  %H:%M")
-    masthead_title = "🏢 Consolidated View — All Five Brands" if active_workspace == "consolidated" else f'{cfg["icon"]} {cfg["display_name"]}'
+    masthead_title = "Consolidated View — All Five Brands" if active_workspace == "consolidated" else cfg["display_name"]
     st.markdown(
         f'<div class="masthead">'
         f'<div><div class="masthead-brand">{masthead_title}</div>'
@@ -2122,19 +2181,23 @@ def main():
     st.markdown(f'<div class="connection-status">{connection_text}</div>', unsafe_allow_html=True)
 
     if active_workspace == "consolidated":
+        ensure_consolidated_data_loaded()
         render_consolidated_tab()
         return
 
     # ── LOAD DATA ────────────────────────────────
     df_key = f"rma_df_{store_key}"
     if st.session_state[df_key] is None:
+        set_current_activity(f"Loading base RMAs for {cfg['display_name']}")
         st.session_state[df_key] = fetch_and_cache_store_data(store_key)
         st.session_state[f"rma_df_enriched_{store_key}"] = None
         st.session_state["last_sync_time"] = datetime.now(timezone.utc)
         append_ops_log(f"Data loaded for {cfg['display_name']}: {len(st.session_state[df_key])} records")
 
     df_raw = st.session_state[df_key]
+    set_current_activity(f"Preparing enriched dataset for {cfg['display_name']}")
     df_enriched = get_enriched_store_df(store_key)
+    set_current_activity(f"Idle · {cfg['display_name']} view ready")
     counts = compute_counts(df_enriched)
 
     # ── MAIN TABS ─────────────────────────────────
@@ -2281,9 +2344,11 @@ def main():
     # ── SYNC BAR ─────────────────────────────────
     last = st.session_state.get("last_sync_time")
     last_str = last.strftime("%Y-%m-%d %H:%M:%S UTC") if last else "Never"
+    current_activity = st.session_state.get('current_activity', 'Idle')
     st.markdown(
         f'<div class="sync-bar">'
-        f'<span>🏢 Bounty Brands · ReturnGO + Parcelninja · {cfg["shopify_url"]}</span>'
+        f'<span>Bounty Brands · ReturnGO + Parcelninja · {cfg["shopify_url"]}</span>'
+        f'<span>Now: {current_activity}</span>'
         f'<span>Last sync: {last_str}</span>'
         f'</div>',
         unsafe_allow_html=True,
