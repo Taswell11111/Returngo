@@ -1806,7 +1806,10 @@ def render_consolidated_tab():
                 for sk in STORE_CONFIG:
                     # This function will show its own progress bar, so this spinner is a fallback
                     perform_incremental_sync(sk)
-            append_ops_log("Incremental sync for all stores completed.")
+            
+            # Invalidate the persistent cache to ensure the next full page load is correct
+            fetch_and_cache_store_data.clear()
+            append_ops_log("Incremental sync for all stores completed. Main cache cleared for next reload.")
             st.rerun()
 
 
@@ -2055,6 +2058,10 @@ def main():
         if st.button("⚙️ Sync Updates", width='stretch', help="Fetch only data updated since the last sync."):
             with st.spinner(f"Fetching updates for {cfg['display_name']}..."):
                 perform_incremental_sync(store_key)
+
+            # Invalidate the persistent cache so the next page load gets the full truth.
+            fetch_and_cache_store_data.clear()
+            append_ops_log(f"Incremental sync for {cfg['display_name']} complete. Main cache cleared for next reload.")
             st.rerun()
 
         if st.button("🚚 Refresh Courier Status", width='stretch'):
