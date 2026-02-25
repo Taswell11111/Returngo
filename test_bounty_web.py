@@ -1169,6 +1169,19 @@ def append_ops_log(msg: str):
     st.session_state.ops_log.append(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
 
 
+def render_activity_feed(limit: int = 6):
+    """Compact row-based live activity feed."""
+    log = st.session_state.get("ops_log", [])[-limit:]
+    if not log:
+        st.markdown('<div class="activity-feed-empty">No activity yet.</div>', unsafe_allow_html=True)
+        return
+    rows = "".join(
+        f'<div class="activity-row">{html_lib.escape(entry)}</div>'
+        for entry in reversed(log)
+    )
+    st.markdown(f'<div class="activity-feed">{rows}</div>', unsafe_allow_html=True)
+
+
 def show_ops_log():
     log = st.session_state.get("ops_log", [])
     if not log:
@@ -1188,25 +1201,26 @@ def show_ops_log():
 def inject_css(accent: str, accent_dark: str):
     st.markdown(f"""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@300;400;500;600;700;800&display=swap');
 
 :root {{
-    --bg:        #f5f7fb;
-    --bg2:       #ffffff;
-    --bg3:       #f8fafc;
-    --border:    #d9e2ef;
-    --border2:   #cbd5e1;
-    --text:      #0f172a;
-    --muted:     #475569;
-    --dim:       #64748b;
+    --bg:        #060c19;
+    --bg2:       #0b1526;
+    --bg3:       #101b30;
+    --bg4:       #13223d;
+    --border:    #243650;
+    --border2:   #344968;
+    --text:      #e5edf8;
+    --muted:     #9db0cd;
+    --dim:       #7f95b8;
     --accent:    {accent};
     --accent-dk: {accent_dark};
-    --green:     #10b981;
-    --amber:     #f59e0b;
-    --red:       #ef4444;
-    --purple:    #8b5cf6;
-    --blue:      #3b82f6;
-    --font:      'Barlow', sans-serif;
+    --green:     #3ddc97;
+    --amber:     #f9c846;
+    --red:       #ff6b6b;
+    --purple:    #9f7aea;
+    --blue:      #60a5fa;
+    --font:      'Inter', sans-serif;
     --font-cond: 'Barlow Condensed', sans-serif;
     --mono:      'IBM Plex Mono', monospace;
 }}
@@ -1219,14 +1233,15 @@ html, body, [class*="css"] {{
 
 #MainMenu, footer {{ visibility: hidden; }}
 .stDeployButton {{ display: none !important; }}
-.block-container {{ padding: 3rem 1.5rem 4rem !important; max-width: 100% !important; }}
+.block-container {{ padding: 2.25rem 1.35rem 4rem !important; max-width: 100% !important; }}
 
 /* MASTHEAD */
 .masthead {{
-    background: linear-gradient(135deg, {accent_dark}22 0%, {accent}11 50%, transparent 100%);
-    border-bottom: 2px solid {accent}44;
-    padding: 1rem 1.5rem;
-    margin: -1rem -1.5rem 1.5rem -1.5rem;
+    background: linear-gradient(120deg, rgba(4,9,20,0.94) 0%, rgba(11,19,36,0.96) 52%, rgba(8,14,29,0.98) 100%);
+    border-bottom: 1px solid rgba(232,200,0,0.55);
+    box-shadow: 0 10px 24px rgba(0,0,0,0.26);
+    padding: 0.9rem 1.35rem;
+    margin: -0.6rem -1.35rem 1.1rem -1.35rem;
     display: flex; align-items: center; gap: 1rem;
 }}
 .masthead-brand {{
@@ -1240,10 +1255,11 @@ html, body, [class*="css"] {{
 }}
 .masthead-sub {{
     font-family: var(--mono);
-    font-size: 0.68rem;
-    color: var(--muted);
-    letter-spacing: 0.1em;
-    margin-top: 0.15rem;
+    font-size: 0.72rem;
+    color: #d9e5f8;
+    letter-spacing: 0.08em;
+    margin-top: 0.2rem;
+    text-shadow: 0 1px 0 rgba(0,0,0,0.35);
 }}
 .masthead-divider {{
     width: 1px; height: 50px;
@@ -1260,14 +1276,14 @@ html, body, [class*="css"] {{
 
 /* METRIC CARDS (clickable, same pattern as Levi's) */
 .metric-card {{
-    background: var(--bg3);
-    border: 1px solid var(--border2);
-    border-radius: 8px;
-    padding: 1rem 1rem 0.6rem;
+    background: linear-gradient(180deg, rgba(14,25,44,0.96) 0%, rgba(11,21,37,0.98) 100%);
+    border: 1px solid rgba(83,108,145,0.55);
+    border-radius: 10px;
+    padding: 0.95rem 0.9rem 0.62rem;
     text-align: center;
     position: relative;
     overflow: hidden;
-    cursor: pointer;
+    cursor: default;
     transition: border-color 0.15s, background 0.15s;
 }}
 .metric-card::before {{
@@ -1275,12 +1291,12 @@ html, body, [class*="css"] {{
     position: absolute; top: 0; left: 0; right: 0; height: 2px;
     background: var(--border2);
 }}
-.metric-card:hover {{ border-color: var(--accent); background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.08); }}
+.metric-card:hover {{ border-color: rgba(83,108,145,0.7); background: linear-gradient(180deg, rgba(16,30,51,0.98) 0%, rgba(12,22,38,0.98) 100%); }}
 .metric-card.selected {{
-    border-color: var(--accent);
-    background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.12);
+    border-color: rgba(83,108,145,0.7);
+    background: linear-gradient(180deg, rgba(16,30,51,0.98) 0%, rgba(12,22,38,0.98) 100%);
 }}
-.metric-card.selected::before {{ background: var(--accent); }}
+.metric-card.selected::before {{ background: rgba(83,108,145,0.65); }}
 .metric-card .count {{
     font-family: var(--font-cond);
     font-size: 2.2rem; font-weight: 800;
@@ -1291,36 +1307,58 @@ html, body, [class*="css"] {{
     text-transform: uppercase; letter-spacing: 0.09em;
     color: var(--muted); margin-top: 0.3rem;
 }}
-.metric-card.selected .count {{ color: var(--accent); }}
+.metric-card.selected .count {{ color: var(--text); }}
 
-/* Filter button (invisible underneath metric card) */
+/* Filter buttons below metric cards */
+.filter-button-wrapper {{ margin-top: 0.5rem; }}
 .filter-button-wrapper .stButton button {{
-    opacity: 0 !important;
-    position: absolute;
-    top: 0; left: 0; right: 0; bottom: 0;
-    width: 100%; height: 100%;
-    cursor: pointer !important;
+    position: relative;
+    width: 100%;
+    border-radius: 9px !important;
+    border: 1px solid rgba(106,125,154,0.62) !important;
+    background: linear-gradient(180deg, rgba(35,54,83,0.98) 0%, rgba(20,34,57,0.98) 100%) !important;
+    color: #dce7f8 !important;
+    box-shadow: 0 3px 0 rgba(8,12,22,0.9), 0 8px 14px rgba(1,5,12,0.35) !important;
+    font-size: 0.74rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.05em !important;
+    text-transform: uppercase !important;
+    height: 2.15rem !important;
+}}
+.filter-button-wrapper .stButton button:hover {{
+    transform: translateY(-1px);
+    border-color: rgba(232,200,0,0.8) !important;
+}}
+.filter-button-wrapper .stButton button:active {{
+    transform: translateY(1px);
+    box-shadow: 0 1px 0 rgba(8,12,22,0.95), 0 4px 10px rgba(1,5,12,0.45) !important;
+}}
+.filter-button-wrapper .stButton button[data-active="true"] {{
+    border-color: rgba(232,200,0,0.9) !important;
+    background: linear-gradient(180deg, rgba(232,200,0,0.95) 0%, rgba(173,148,0,0.98) 100%) !important;
+    color: #0a1323 !important;
+    box-shadow: 0 3px 0 rgba(83,71,0,0.95), 0 9px 16px rgba(28,24,2,0.45) !important;
 }}
 
 /* CONNECTION STATUS */
 .connection-status {{
     font-family: var(--mono);
-    font-size: 0.72rem;
-    color: var(--muted);
-    padding: 0.4rem 0;
-    margin-bottom: 0.5rem;
+    font-size: 0.74rem;
+    color: #b7c8e5;
+    padding: 0.45rem 0.1rem;
+    margin-bottom: 0.45rem;
 }}
 
 /* SECTION DIVIDER */
 .section-label {{
     font-family: var(--mono);
-    font-size: 0.62rem;
+    font-size: 0.64rem;
     text-transform: uppercase;
     letter-spacing: 0.12em;
-    color: var(--dim);
-    border-bottom: 1px solid var(--border);
+    color: #97aac8;
+    border-bottom: 1px solid rgba(232,200,0,0.34);
     padding-bottom: 0.4rem;
-    margin: 1.2rem 0 0.8rem;
+    margin: 1.15rem 0 0.7rem;
 }}
 
 /* INBOUND CARDS */
@@ -1356,30 +1394,37 @@ html, body, [class*="css"] {{
 
 /* Streamlit overrides */
 .stButton button {{
-    background: var(--bg3) !important;
-    border: 1px solid var(--border2) !important;
+    background: linear-gradient(180deg, rgba(25,39,62,0.98) 0%, rgba(15,27,46,0.98) 100%) !important;
+    border: 1px solid rgba(74,96,128,0.72) !important;
     color: var(--text) !important;
     font-family: var(--font) !important;
     font-size: 0.82rem !important;
-    border-radius: 6px !important;
+    border-radius: 8px !important;
 }}
 .stButton button:hover {{
-    border-color: var(--accent) !important;
-    background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.1) !important;
+    border-color: rgba(232,200,0,0.8) !important;
+    background: linear-gradient(180deg, rgba(31,47,72,0.98) 0%, rgba(17,31,52,0.98) 100%) !important;
 }}
 button[kind="primary"] {{
-    background: var(--accent) !important;
-    border-color: var(--accent) !important;
+    background: linear-gradient(180deg, rgba(232,200,0,0.98) 0%, rgba(181,154,0,0.98) 100%) !important;
+    border-color: rgba(232,200,0,0.92) !important;
     color: #0f172a !important;
     font-weight: 700 !important;
 }}
 
 [data-testid="stSidebar"] {{
-    background: var(--bg2) !important;
-    border-right: 1px solid var(--border) !important;
+    background: linear-gradient(180deg, #091326 0%, #0b172d 100%) !important;
+    border-right: 1px solid rgba(232,200,0,0.22) !important;
+    padding-top: 0.4rem;
+}}
+[data-testid="stSidebar"] .stMarkdown h3 {{
+    font-family: var(--font-cond) !important;
+    letter-spacing: 0.05em;
+    color: #f2f7ff;
 }}
 [data-testid="stSidebar"] .stButton button {{
     width: 100%;
+    margin-bottom: 0.22rem;
 }}
 
 div[data-testid="stExpander"] {{
@@ -1407,6 +1452,41 @@ div[data-testid="stExpander"] {{
 .sync-time-bar {{ font-family:var(--mono); font-size:0.65rem; color:var(--dim); text-align:center; margin-top:8px; }}
 
 .table-actions-left {{ display:flex; gap:8px; margin-bottom:8px; }}
+
+.activity-feed {{
+    border: 1px solid var(--border2);
+    border-radius: 8px;
+    background: rgba(16,27,48,0.72);
+    overflow: hidden;
+    margin: 0.35rem 0 0.8rem;
+}}
+.activity-row {{
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    color: #d4e0f3;
+    padding: 0.38rem 0.65rem;
+    border-top: 1px solid rgba(83,108,145,0.22);
+}}
+.activity-row:first-child {{ border-top: 0; }}
+.activity-feed-empty {{
+    border: 1px dashed rgba(83,108,145,0.5);
+    border-radius: 8px;
+    padding: 0.45rem 0.65rem;
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    color: var(--muted);
+    margin: 0.35rem 0 0.8rem;
+}}
+.loading-overlay {{
+    border: 1px solid rgba(232,200,0,0.36);
+    border-radius: 10px;
+    background: linear-gradient(180deg, rgba(18,30,52,0.9) 0%, rgba(11,20,35,0.95) 100%);
+    padding: 0.8rem 0.95rem;
+    margin-bottom: 0.75rem;
+}}
+.loading-overlay-title {{ font-family: var(--font-cond); font-size: 1.15rem; letter-spacing: 0.04em; color: #f5d447; }}
+.loading-overlay-sub {{ font-family: var(--mono); font-size: 0.7rem; color: #bfd0ea; }}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -1489,7 +1569,8 @@ def render_metric_card(col, label: str, count_key: str, filter_name: str, counts
         st.markdown(f'<div class="{cls}"><div class="count">{count}</div><div class="label">{label}</div></div>',
                     unsafe_allow_html=True)
         st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
-        if st.button("⬛", key=f"btn_fc_{filter_name}_{st.session_state.get('active_store','')}", width='stretch'):
+        btn_label = f"✓ {filter_name}" if is_sel else f"Filter · {filter_name}"
+        if st.button(btn_label, key=f"btn_fc_{filter_name}_{st.session_state.get('active_store','')}", width='stretch', type="primary" if is_sel else "secondary"):
             toggle_filter(filter_name)
             st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
@@ -1805,12 +1886,19 @@ def ensure_consolidated_data_loaded():
     missing = [sk for sk in STORE_CONFIG if st.session_state.get(f"rma_df_{sk}") is None]
     if not missing:
         return
+    st.session_state["is_syncing"] = True
+    st.session_state["sync_eta_end"] = datetime.now(timezone.utc) + timedelta(seconds=60)
     set_current_activity("Loading consolidated data for all stores")
+    append_ops_log("Consolidated bootstrap started for all stores")
     with st.spinner("Loading consolidated data for all stores…"):
         for sk in STORE_CONFIG:
+            append_ops_log(f"Loading {STORE_CONFIG[sk]['display_name']} base RMAs…")
             st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
             st.session_state[f"rma_df_enriched_{sk}"] = None
+            append_ops_log(f"Loaded {STORE_CONFIG[sk]['display_name']} base RMAs")
     st.session_state["last_sync_time"] = datetime.now(timezone.utc)
+    st.session_state["is_syncing"] = False
+    st.session_state["sync_eta_end"] = None
     set_current_activity("Idle · Consolidated data loaded")
     append_ops_log("Consolidated data auto-loaded for all stores")
 
@@ -1818,29 +1906,54 @@ def ensure_consolidated_data_loaded():
 def render_consolidated_tab():
     st.markdown('<div class="section-label">Consolidated RMA Primary Statuses (All Stores)</div>', unsafe_allow_html=True)
 
+    is_syncing = st.session_state.get("is_syncing", False)
+    eta_end = st.session_state.get("sync_eta_end")
+    if is_syncing:
+        eta_seconds = max(0, int((eta_end - datetime.now(timezone.utc)).total_seconds())) if eta_end else 0
+        st.markdown(
+            f'<div class="loading-overlay">'
+            f'<div class="loading-overlay-title">⏳ Sync in progress · controls paused</div>'
+            f'<div class="loading-overlay-sub">Estimated completion in ~{eta_seconds}s. Table and action buttons are temporarily disabled.</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
     c1, c2, c3 = st.columns([2, 2, 3])
     with c1:
-        if st.button("Refresh All Stores", key="refresh_all_stores", type="primary", use_container_width=True):
+        if st.button("Refresh All Stores", key="refresh_all_stores", type="primary", use_container_width=True, disabled=is_syncing):
+            st.session_state["is_syncing"] = True
+            st.session_state["sync_eta_end"] = datetime.now(timezone.utc) + timedelta(seconds=90)
             set_current_activity("Refreshing all stores for consolidated view")
+            append_ops_log("Consolidated refresh started for all stores")
             with st.spinner("Refreshing all stores for consolidated view…"):
                 for sk in STORE_CONFIG:
+                    append_ops_log(f"Refreshing {STORE_CONFIG[sk]['display_name']}…")
                     st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
                     st.session_state[f"rma_df_enriched_{sk}"] = None
+                    append_ops_log(f"Refreshed {STORE_CONFIG[sk]['display_name']}")
             st.session_state["last_sync_time"] = datetime.now(timezone.utc)
+            st.session_state["is_syncing"] = False
+            st.session_state["sync_eta_end"] = None
             set_current_activity("Idle · Consolidated refresh completed")
             append_ops_log("Consolidated refresh completed for all stores")
             st.rerun()
     with c2:
-        if st.button("Sync All Updates", key="sync_all_updates", use_container_width=True):
+        if st.button("Sync All Updates", key="sync_all_updates", use_container_width=True, disabled=is_syncing):
+            st.session_state["is_syncing"] = True
+            st.session_state["sync_eta_end"] = datetime.now(timezone.utc) + timedelta(seconds=45)
             set_current_activity("Incremental sync for all stores")
+            append_ops_log("Incremental sync started for all stores")
             with st.spinner("Incrementally syncing all stores..."):
                 for sk in STORE_CONFIG:
+                    append_ops_log(f"Syncing updates for {STORE_CONFIG[sk]['display_name']}…")
                     perform_incremental_sync(sk)
+            st.session_state["is_syncing"] = False
+            st.session_state["sync_eta_end"] = None
             set_current_activity("Idle · Incremental sync for all stores completed")
             append_ops_log("Incremental sync for all stores completed.")
             st.rerun()
     with c3:
-        if st.button("Clear consolidated filters", key="clear_cons_filters", use_container_width=True):
+        if st.button("Clear consolidated filters", key="clear_cons_filters", use_container_width=True, disabled=is_syncing):
             st.session_state["consolidated_status_filter"] = "All"
             st.session_state["consolidated_store_filter"] = []
             st.rerun()
@@ -1937,6 +2050,9 @@ def render_consolidated_tab():
                         st.rerun()
 
     st.markdown('<div class="section-label">Consolidated Data Table</div>', unsafe_allow_html=True)
+    if is_syncing:
+        st.info("Data table is temporarily hidden while the all-store sync is still running.")
+        return
     active_status = st.session_state.get("consolidated_status_filter", "All")
     active_stores = st.session_state.get("consolidated_store_filter", [])
 
@@ -2019,6 +2135,8 @@ def init_state():
         "current_activity": "Idle",
         "consolidated_status_filter": "All",
         "consolidated_store_filter": [],
+        "is_syncing": False,
+        "sync_eta_end": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -2145,13 +2263,7 @@ def main():
 
         # Activity log
         st.markdown("**📋 Activity Log**")
-        log_txt = "\n".join(st.session_state.get("ops_log", [])[-20:]) or "No activity yet."
-        st.markdown(
-            f'<div style="background:#f8fafc;color:#0f172a;padding:10px;border-radius:8px;'
-            f'font-family:monospace;font-size:11px;max-height:200px;overflow-y:auto;border:1px solid #cbd5e1;">'
-            f'<pre style="margin:0">{html_lib.escape(log_txt)}</pre></div>',
-            unsafe_allow_html=True,
-        )
+        render_activity_feed(limit=20)
 
         st.markdown("---")
         if st.button("⏻ Shutdown", type="primary", width='stretch'):
@@ -2179,6 +2291,7 @@ def main():
         else f'🟢 Connected · {cfg["shopify_url"]} · Parcelninja Store: {cfg["pn_store_id"][:8]}…'
     )
     st.markdown(f'<div class="connection-status">{connection_text}</div>', unsafe_allow_html=True)
+    render_activity_feed(limit=8)
 
     if active_workspace == "consolidated":
         ensure_consolidated_data_loaded()
