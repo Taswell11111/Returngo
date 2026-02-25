@@ -2514,6 +2514,22 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         """Applies conditional styling to the dataframe."""
         style_df = pd.DataFrame('', index=df.index, columns=df.columns)
         
+        # Green highlight for RefundToStoreCredit, actioned, credited < 30 days
+        green_mask = (df['resolution_type'].str.contains("RefundToStoreCredit", na=False)) & \
+                     (df['resolution_actioned'] == 'Yes') & \
+                     (df['days_since_credit'] < 30)
+        style_df.loc[green_mask, :] = 'background-color: rgba(74, 222, 128, 0.4);' # green with opacity
+
+        # Neon blue highlight for RefundToStoreCredit, actioned, credited >= 30 days
+        blue_mask = (df['resolution_type'].str.contains("RefundToStoreCredit", na=False)) & \
+                    (df['resolution_actioned'] == 'Yes') & \
+                    (df['days_since_credit'] >= 30)
+        style_df.loc[blue_mask, :] = 'background-color: rgba(96, 165, 250, 0.4);' # blue with opacity
+
+        # Orange highlight for 'Is Tracking updated' column when "OPT" is in timeline comments
+        orange_mask = df['last_rma_update'].str.contains("OPT", na=False)
+        style_df.loc[orange_mask, 'is_tracking_updated'] = 'background-color: rgba(251, 146, 60, 0.5);'
+
         # Yellow highlight for "NO_RESOLUTION" failures
         no_resolution_mask = df['failures'].str.contains("NO_RESOLUTION", na=False)
         style_df.loc[no_resolution_mask, :] = 'background-color: rgba(253, 224, 71, 0.4);' # yellow with opacity
@@ -2535,6 +2551,16 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         df_for_styling = df_for_styling.drop(columns=['json_data'])
         
     styled_table = df_for_styling.style.apply(dataframe_styler, axis=None)
+
+    # Display highlighting logic
+    st.markdown("""
+    **Row Highlighting Logic:**
+    - **Green:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` < 30.
+    - **Neon Blue:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` >= 30.
+    - **Orange on 'Is Tracking Updated':** "OPT" is found in the timeline comments.
+    - **Yellow:** Failures containing "NO_RESOLUTION".
+    - **Red:** Failures containing "COURIER_CANCELLED" or `Tracking Status` is 'No tracking number'.
+    """)
 
     # The dataframe passed to st.dataframe should have the columns we want to show
     # This also fixes the ArrowInvalid error by removing the complex 'json_data' column
