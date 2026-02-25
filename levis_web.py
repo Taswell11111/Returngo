@@ -655,7 +655,7 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
         if not inbound_id:
             continue
         
-        detail = fetch_inbound_events(inbound_id, client_id)
+        detail = fetch_inbound_events(inbound_id)
         events = (detail or {}).get("events", [])
         
         latest_ev: Dict[str, Any] = {}
@@ -746,7 +746,6 @@ def fetch_inbound_events(inbound_id: int, client_id: str) -> Optional[dict]:
     headers = {
         "Accept": "application/json",
         "Authorization": _build_parcelninja_auth_header(),
-        "X-Client-Id": client_id
     }
 
     url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id_int}/events"
