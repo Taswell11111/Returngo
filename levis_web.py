@@ -2515,20 +2515,20 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         style_df = pd.DataFrame('', index=df.index, columns=df.columns)
         
         # Green highlight for RefundToStoreCredit, actioned, credited < 30 days
-        green_mask = (df['resolution_type'].str.contains("RefundToStoreCredit", na=False)) & \
-                     (df['resolution_actioned'] == 'Yes') & \
-                     (df['days_since_credit'] < 30)
+        green_mask = (df['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & \
+                     (df['Resolution actioned'] == 'Yes') & \
+                     (df['Days since credit'] < 30)
         style_df.loc[green_mask, :] = 'background-color: rgba(74, 222, 128, 0.4);' # green with opacity
 
         # Neon blue highlight for RefundToStoreCredit, actioned, credited >= 30 days
-        blue_mask = (df['resolution_type'].str.contains("RefundToStoreCredit", na=False)) & \
-                    (df['resolution_actioned'] == 'Yes') & \
-                    (df['days_since_credit'] >= 30)
+        blue_mask = (df['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & \
+                    (df['Resolution actioned'] == 'Yes') & \
+                    (df['Days since credit'] >= 30)
         style_df.loc[blue_mask, :] = 'background-color: rgba(96, 165, 250, 0.4);' # blue with opacity
 
         # Orange highlight for 'Is Tracking updated' column when "OPT" is in timeline comments
-        orange_mask = df['last_rma_update'].str.contains("OPT", na=False)
-        style_df.loc[orange_mask, 'is_tracking_updated'] = 'background-color: rgba(251, 146, 60, 0.5);'
+        orange_mask = df['Last RMA Update'].str.contains("OPT", na=False)
+        style_df.loc[orange_mask, 'Is Tracking Updated'] = 'background-color: rgba(251, 146, 60, 0.5);'
 
         # Yellow highlight for "NO_RESOLUTION" failures
         no_resolution_mask = df['failures'].str.contains("NO_RESOLUTION", na=False)
