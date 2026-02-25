@@ -1395,14 +1395,14 @@ div[data-testid="stExpander"] {{
 .table-actions-left {{ display:flex; gap:8px; margin-bottom:8px; }}
 
 /* Global run overlay while Streamlit spinner is visible */
-body:has(div[data-testid="stSpinner"])::before {{
+body:has(div[data-testid="stSpinner"])::before {
     content: "";
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.5);
     z-index: 999;
     pointer-events: none;
-}}
+}
 
 </style>
 """, unsafe_allow_html=True)
