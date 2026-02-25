@@ -1914,6 +1914,9 @@ def render_consolidated_tab():
     ]
 
     st.markdown('<div class="section-label">📦 Consolidated Status Blocks</div>', unsafe_allow_html=True)
+    if "consolidated_table_scope" not in st.session_state:
+        st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
+
     for row_start in range(0, len(status_views), 4):
         row_statuses = status_views[row_start:row_start + 4]
         row_cols = st.columns(4)
@@ -1929,12 +1932,41 @@ def render_consolidated_tab():
             with row_cols[idx]:
                 st.metric(status_name, f"{total_count:,}")
                 with st.expander(f"Per store breakdown — {status_name}", expanded=True):
-                    breakdown_df = by_store.reset_index()
-                    breakdown_df.columns = ["Store", "RMA Count"]
-                    st.dataframe(breakdown_df, width='stretch', hide_index=True)
+                    for store_name, store_count in by_store.items():
+                        c_store, c_count = st.columns([2.5, 1])
+                        with c_store:
+                            st.markdown(f"**{store_name}**")
+                        with c_count:
+                            if st.button(
+                                f"{int(store_count):,}",
+                                key=f"cscope_{status_name}_{store_name}",
+                                use_container_width=True,
+                                type="secondary",
+                            ):
+                                st.session_state["consolidated_table_scope"] = {
+                                    "status": status_name,
+                                    "store": store_name,
+                                }
+                    st.caption("Tip: Click a value to filter the consolidated table below.")
 
     st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
     disp = df_all.copy()
+
+    active_scope = st.session_state.get("consolidated_table_scope", {"status": None, "store": None})
+    scoped_status = active_scope.get("status")
+    scoped_store = active_scope.get("store")
+    if scoped_status and scoped_store:
+        status_view_map = {name: mask for name, mask in status_views}
+        mask_fn = status_view_map.get(scoped_status)
+        if mask_fn is not None:
+            disp = disp[mask_fn(disp) & (disp["Store"] == scoped_store)].copy()
+            top_col, _, _ = st.columns([4, 1, 1])
+            with top_col:
+                st.info(f"Filtered view: **{scoped_status}** · **{scoped_store}**")
+            if st.button("Clear consolidated filter", key="clear_consolidated_scope"):
+                st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
+                st.rerun()
+
     disp.insert(0, "No", range(1, len(disp) + 1))
     disp = disp.rename(columns={
         "rma_id": "RMA ID", "order_name": "Order", "customer_name": "Customer Name",
