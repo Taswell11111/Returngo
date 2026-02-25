@@ -1269,11 +1269,11 @@ html, body, [class*="css"] {{
 .metric-card.selected::before {{ background: var(--accent); }}
 .metric-card .count {{
     font-family: var(--font-cond);
-    font-size: 2.2rem; font-weight: 800;
+    font-size: 2.6rem; font-weight: 900;
     color: var(--text); line-height: 1;
 }}
 .metric-card .label {{
-    font-size: 0.68rem; font-weight: 600;
+    font-size: 0.78rem; font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.09em;
     color: var(--muted); margin-top: 0.3rem;
 }}
@@ -1393,6 +1393,17 @@ div[data-testid="stExpander"] {{
 .sync-time-bar {{ font-family:var(--mono); font-size:0.65rem; color:var(--dim); text-align:center; margin-top:8px; }}
 
 .table-actions-left {{ display:flex; gap:8px; margin-bottom:8px; }}
+
+/* Global run overlay while Streamlit spinner is visible */
+body:has(div[data-testid="stSpinner"])::before {{
+    content: "";
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 999;
+    pointer-events: none;
+}}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -1469,8 +1480,7 @@ def show_data_table_log():
 # ─────────────────────────────────────────────
 def render_metric_card(col, label: str, count_key: str, filter_name: str, counts: dict):
     count = counts.get(count_key, 0)
-    is_sel = filter_name in st.session_state.get("active_filters", set())
-    cls = "metric-card selected" if is_sel else "metric-card"
+    cls = "metric-card"
     with col:
         st.markdown(f'<div class="{cls}"><div class="count">{count}</div><div class="label">{label}</div></div>',
                     unsafe_allow_html=True)
@@ -1818,6 +1828,11 @@ def render_consolidated_tab():
         for sk, scfg in STORE_CONFIG.items():
             raw = st.session_state.get(f"rma_df_{sk}")
             if raw is None:
+                st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
+                st.session_state[f"rma_df_enriched_{sk}"] = None
+                raw = st.session_state.get(f"rma_df_{sk}")
+                append_ops_log(f"Loaded {scfg['display_name']} data for consolidated view")
+            if raw is None:
                 continue
             enr = get_enriched_store_df(sk)
             if enr is None or enr.empty:
@@ -1899,7 +1914,7 @@ def render_consolidated_tab():
             )
             with row_cols[idx]:
                 st.metric(status_name, f"{total_count:,}")
-                with st.expander(f"Per store breakdown — {status_name}", expanded=False):
+                with st.expander(f"Per store breakdown — {status_name}", expanded=True):
                     breakdown_df = by_store.reset_index()
                     breakdown_df.columns = ["Store", "RMA Count"]
                     st.dataframe(breakdown_df, width='stretch', hide_index=True)
@@ -1928,9 +1943,8 @@ def render_consolidated_tab():
     for c in display_cols:
         if c not in disp.columns:
             disp[c] = "-"
-    disp["RMA ID"] = disp["RMA ID"].apply(
-        lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-")
-    disp["Tracking Number"] = disp["Tracking Number"].apply(create_tracking_url)
+    disp["RMA ID"] = disp["RMA ID"].apply(lambda x: str(x) if x not in (None, "") else "-")
+    disp["Tracking Number"] = disp["Tracking Number"].apply(lambda x: str(x) if x not in (None, "") else "-")
 
     st.dataframe(disp[display_cols], width='stretch', hide_index=True, height=680)
     st.download_button(
@@ -1947,7 +1961,7 @@ def render_consolidated_tab():
 def init_state():
     defaults = {
         "active_store":     "diesel",
-        "active_workspace": "store",
+        "active_workspace": "consolidated",
         "active_filters":   set(),
         "ops_log":          [],
         "last_sync_time":   None,
@@ -2002,17 +2016,12 @@ def main():
     with st.sidebar:
         st.markdown("### 🏢 Bounty Brands")
 
-        workspace_mode = st.radio(
-            "Workspace",
-            options=["Store View", "Consolidated View"],
-            index=0 if st.session_state.get("active_workspace", "store") == "store" else 1,
-            help="Consolidated View gives a high-level overview across all five brands.",
-        )
-        selected_workspace = "store" if workspace_mode == "Store View" else "consolidated"
-        if selected_workspace != st.session_state.get("active_workspace"):
-            st.session_state["active_workspace"] = selected_workspace
-            st.session_state["active_filters"] = set()
-            st.rerun()
+        is_consolidated = st.session_state.get("active_workspace", "consolidated") == "consolidated"
+        if st.button("🏢 Consolidated View", key="nav_consolidated", width='stretch', type="primary" if is_consolidated else "secondary"):
+            if st.session_state.get("active_workspace") != "consolidated":
+                st.session_state["active_workspace"] = "consolidated"
+                st.session_state["active_filters"] = set()
+                st.rerun()
 
         st.markdown("---")
 
@@ -2049,6 +2058,7 @@ def main():
         # Sync controls
         st.markdown("**Cache & Sync**")
         if st.button("🔄 Full Refresh", width='stretch', help="Clear cache and re-fetch all data."):
+            append_ops_log(f"Starting full refresh for {cfg['display_name']}...")
             st.cache_data.clear()
             st.session_state[f"rma_df_{store_key}"] = None
             st.session_state[f"rma_df_enriched_{store_key}"] = None
@@ -2056,6 +2066,7 @@ def main():
             st.rerun()
         
         if st.button("⚙️ Sync Updates", width='stretch', help="Fetch only data updated since the last sync."):
+            append_ops_log(f"Starting incremental sync for {cfg['display_name']}...")
             with st.spinner(f"Fetching updates for {cfg['display_name']}..."):
                 perform_incremental_sync(store_key)
 
@@ -2132,6 +2143,14 @@ def main():
     st.markdown(f'<div class="connection-status">{connection_text}</div>', unsafe_allow_html=True)
 
     if active_workspace == "consolidated":
+        missing = [sk for sk in STORE_CONFIG if st.session_state.get(f"rma_df_{sk}") is None]
+        if missing:
+            with st.spinner("Initializing consolidated dataset across all stores..."):
+                for sk in missing:
+                    st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
+                    st.session_state[f"rma_df_enriched_{sk}"] = None
+                    append_ops_log(f"Auto-loaded {STORE_CONFIG[sk]['display_name']} for consolidated startup")
+            st.session_state["last_sync_time"] = datetime.now(timezone.utc)
         render_consolidated_tab()
         return
 
