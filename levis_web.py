@@ -655,7 +655,7 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
         if not inbound_id:
             continue
         
-        detail = fetch_inbound_events(inbound_id)
+        detail = fetch_inbound_events(inbound_id, client_id)
         events = (detail or {}).get("events", [])
         
         latest_ev: Dict[str, Any] = {}
