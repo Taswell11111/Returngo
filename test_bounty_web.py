@@ -319,6 +319,19 @@ def check_for_flagged_comment(json_data: dict) -> bool:
     return any("flag" in str(c.get("htmlText", "")).lower() for c in (safe_get(json_data, "comments", []) or []))
 
 
+def hex_to_rgb_str(hex_color: str) -> str:
+    """Converts a hex color string like #RRGGBB to an 'R,G,B' string."""
+    if not hex_color or not hex_color.startswith("#"):
+        return "0,0,0"
+    hex_color = hex_color.lstrip("#")
+    if len(hex_color) != 6:
+        return "0,0,0"
+    try:
+        return ",".join(str(int(hex_color[i:i + 2], 16)) for i in (0, 2, 4))
+    except ValueError:
+        return "0,0,0"
+
+
 # ─────────────────────────────────────────────
 # ③ RATE LIMITER
 # ─────────────────────────────────────────────
@@ -1172,6 +1185,7 @@ def show_ops_log():
 # ⑭ CSS INJECTION
 # ─────────────────────────────────────────────
 def inject_css(accent: str, accent_dark: str):
+    rgb_accent = hex_to_rgb_str(accent)
     st.markdown(f"""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600&display=swap');
@@ -1261,10 +1275,10 @@ html, body, [class*="css"] {{
     position: absolute; top: 0; left: 0; right: 0; height: 2px;
     background: var(--border2);
 }}
-.metric-card:hover {{ border-color: var(--accent); background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.08); }}
+.metric-card:hover {{ border-color: var(--accent); background: rgba({rgb_accent},0.08); }}
 .metric-card.selected {{
     border-color: var(--accent);
-    background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.12);
+    background: rgba({rgb_accent},0.12);
 }}
 .metric-card.selected::before {{ background: var(--accent); }}
 .metric-card .count {{
@@ -1351,7 +1365,7 @@ html, body, [class*="css"] {{
 }}
 .stButton button:hover {{
     border-color: var(--accent) !important;
-    background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.1) !important;
+    background: rgba({rgb_accent},0.1) !important;
 }}
 button[kind="primary"] {{
     background: var(--accent) !important;
@@ -1395,14 +1409,14 @@ div[data-testid="stExpander"] {{
 .table-actions-left {{ display:flex; gap:8px; margin-bottom:8px; }}
 
 /* Global run overlay while Streamlit spinner is visible */
-body:has(div[data-testid="stSpinner"])::before {
+body:has(div[data-testid="stSpinner"])::before {{
     content: "";
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.5);
     z-index: 999;
     pointer-events: none;
-}
+}}
 
 </style>
 """, unsafe_allow_html=True)
