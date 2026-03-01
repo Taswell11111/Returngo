@@ -1819,6 +1819,7 @@ def render_consolidated_tab():
         if st.button("🔄 Load / Refresh All Stores", key="refresh_all_stores", type="primary", use_container_width=True):
             with st.spinner("Refreshing all stores for consolidated view…"):
                 for sk in STORE_CONFIG:
+                    st.cache_data.clear()
                     st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
                     st.session_state[f"rma_df_enriched_{sk}"] = None
             st.session_state["last_sync_time"] = datetime.now(timezone.utc)
@@ -1828,32 +1829,36 @@ def render_consolidated_tab():
         if st.button("⚙️ Sync All Updates", key="sync_all_updates", use_container_width=True):
             with st.spinner("Incrementally syncing all stores..."):
                 for sk in STORE_CONFIG:
-                    # This function will show its own progress bar, so this spinner is a fallback
                     perform_incremental_sync(sk)
             
-            # Invalidate the persistent cache to ensure the next full page load is correct
             fetch_and_cache_store_data.clear()
             append_ops_log("Incremental sync for all stores completed. Main cache cleared for next reload.")
             st.rerun()
 
+    # Ensure raw data is loaded for all stores sequentially first, as fetch_and_cache_store_data uses st.progress
+    for sk, scfg in STORE_CONFIG.items():
+        if f"rma_df_{sk}" not in st.session_state or st.session_state[f"rma_df_{sk}"] is None:
+            st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
+            st.session_state[f"rma_df_enriched_{sk}"] = None
+            append_ops_log(f"Loaded {scfg['display_name']} data for consolidated view")
 
     all_frames: List[pd.DataFrame] = []
+    
+    def enrich_store_data(store_key_config_tuple):
+        """Fetches enriched data for a store; designed for use with ThreadPoolExecutor."""
+        store_key, store_config = store_key_config_tuple
+        enriched_df = get_enriched_store_df(store_key)
+        if enriched_df is not None and not enriched_df.empty:
+            df = enriched_df.copy()
+            df["Store"] = store_config["display_name"]
+            return df
+        return None
+
     with st.spinner("Analyzing data for all stores... This may take a moment."):
-        for sk, scfg in STORE_CONFIG.items():
-            raw = st.session_state.get(f"rma_df_{sk}")
-            if raw is None:
-                st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
-                st.session_state[f"rma_df_enriched_{sk}"] = None
-                raw = st.session_state.get(f"rma_df_{sk}")
-                append_ops_log(f"Loaded {scfg['display_name']} data for consolidated view")
-            if raw is None:
-                continue
-            enr = get_enriched_store_df(sk)
-            if enr is None or enr.empty:
-                continue
-            enr = enr.copy()
-            enr["Store"] = scfg["display_name"]
-            all_frames.append(enr)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(STORE_CONFIG)) as executor:
+            # executor.map is a good choice for applying the same function to a list of items.
+            results = executor.map(enrich_store_data, STORE_CONFIG.items())
+            all_frames = [df for df in results if df is not None]
 
     if not all_frames:
         st.info("No consolidated data loaded yet. Click **Load / Refresh All Stores**.")
