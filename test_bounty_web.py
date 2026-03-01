@@ -874,6 +874,7 @@ def perform_incremental_sync(store_key: str):
         st.warning("No base data to update. Please perform a 'Full Refresh' first.")
         return
 
+    sync_start = time.time()
     append_ops_log(f"Starting incremental sync for {STORE_CONFIG[store_key]['display_name']} since {last_sync.strftime('%H:%M:%S')}...")
     progress = st.progress(0, text=f"Fetching updates for {STORE_CONFIG[store_key]['display_name']}...")
 
@@ -920,8 +921,14 @@ def perform_incremental_sync(store_key: str):
     st.session_state[df_key] = merged_df
     st.session_state[f"rma_df_enriched_{store_key}"] = None # Invalidate enriched version
     save_sync_timestamp(store_key)
+
+    duration = time.time() - sync_start
+    metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
+    metrics.last_sync_duration = duration
+    _save_file(PERFORMANCE_FILE, metrics)
+
     progress.progress(1.0, text="Sync complete!")
-    append_ops_log(f"Incremental sync complete. Merged {len(update_df)} updates.")
+    append_ops_log(f"Incremental sync complete. Merged {len(update_df)} updates. Duration: {duration:.2f}s")
     time.sleep(1)
     progress.empty()
 
@@ -1417,7 +1424,7 @@ body:has(div[data-testid="stSpinner"])::before {{
     z-index: 999;
     pointer-events: none;
 }}
-
+z
 </style>
 """, unsafe_allow_html=True)
 
@@ -1481,11 +1488,27 @@ def show_rma_actions_dialog(row_data: pd.Series, store_key: str):
         st.json(row_data.get("json_data", {}))
 
 
-@st.dialog("Data Table Log", width="large")
+@st.dialog("System Logs & Metrics", width="large")
 def show_data_table_log():
     st.subheader("Activity Log")
     show_ops_log()
-    if st.button("Clear Log"):
+
+    st.subheader("Performance Metrics")
+    metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
+    if not metrics.api_call_times:
+        st.info("No performance metrics recorded yet. Run a sync to gather data.")
+    else:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Avg API Response Time", f"{metrics.avg_response_time:.3f}s", help="Average time for a single ReturnGO API call.")
+        c2.metric("Last Sync Duration", f"{metrics.last_sync_duration:.2f}s", help="Duration of the last full or incremental data sync.")
+        c3.metric("Recent API Calls", str(len(metrics.api_call_times)), help="Count of recent API calls (up to 100).")
+
+        if len(metrics.api_call_times) > 1:
+            st.write("##### Recent API Call Durations (seconds)")
+            chart_data = pd.DataFrame({"Duration (s)": metrics.api_call_times})
+            st.area_chart(chart_data)
+
+    if st.button("Clear Activity Log"):
         st.session_state.ops_log = []
         st.rerun()
 
@@ -1854,11 +1877,15 @@ def render_consolidated_tab():
             return df
         return None
 
-    with st.spinner("Analyzing data for all stores... This may take a moment."):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(STORE_CONFIG)) as executor:
-            # executor.map is a good choice for applying the same function to a list of items.
-            results = executor.map(enrich_store_data, STORE_CONFIG.items())
-            all_frames = [df for df in results if df is not None]
+    total_stores = len(STORE_CONFIG)
+    with st.status(f"Analyzing data for {total_stores} stores...", expanded=True) as status:
+        for i, store_key_config_tuple in enumerate(STORE_CONFIG.items()):
+            store_key, store_config = store_key_config_tuple
+            status.update(label=f"({i+1}/{total_stores}) Analyzing data for {store_config['display_name']}...")
+            df = enrich_store_data(store_key_config_tuple)
+            if df is not None:
+                all_frames.append(df)
+        status.update(label="All stores analyzed!", state="complete")
 
     if not all_frames:
         st.info("No consolidated data loaded yet. Click **Load / Refresh All Stores**.")
