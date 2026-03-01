@@ -6,19 +6,17 @@ import pandas as pd
 import time
 import re
 import logging
-import os
 import threading
 import html
 import base64
 from packaging import version
-from datetime import datetime, timedelta, timezone, date
+from datetime import datetime, timedelta, timezone
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import concurrent.futures
-from typing import Optional, Tuple, Dict, Callable, Set, Union, Any, Mapping, List, Literal
-from returngo_api import api_url, RMA_COMMENT_PATH
-from dataclasses import dataclass, asdict, field
-from enum import Enum
+from typing import Optional, Tuple, Dict, Set, Union, Any, Mapping, List, Literal
+from returngo_api import api_url
+from app_classes import UserSettings, PerformanceMetrics
 import pickle
 from pathlib import Path
 
@@ -39,11 +37,6 @@ class NoScriptRunContextWarningFilter(logging.Filter):
 
 script_run_context_logger = logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context")
 script_run_context_logger.addFilter(NoScriptRunContextWarningFilter())
-
-# ==========================================
-# NEW: Data classes for enhanced features
-# ==========================================
-from app_classes import UserSettings, PerformanceMetrics, Theme
 
 # ==========================================
 # 1a. CONFIGURATION
@@ -1174,8 +1167,6 @@ def fetch_and_cache_data() -> pd.DataFrame:
             # Fallback to summary data if detail fetch fails
             rma_detail = rma_summary
 
-        # Get tracking number
-        tracking_number = safe_get(rma_detail, "shipments.0.trackingNumber")
         status = safe_get(rma_detail, "rmaSummary.status") or rma_detail.get("status", "")
         
         # Get courier status for Approved or Received RMAs with tracking
@@ -2397,12 +2388,6 @@ def main():
     )
     
     # Connection status bar
-    last_sync_time = st.session_state.get("last_sync_time")
-    sync_time_display = (
-        last_sync_time.strftime("%Y-%m-%d %H:%M:%S UTC")
-        if last_sync_time
-        else "N/A"
-    )
     st.markdown(
         f"""
         <div class="connection-status">
