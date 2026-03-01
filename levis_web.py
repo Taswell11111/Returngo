@@ -10,6 +10,7 @@ import os
 import threading
 import html
 import base64
+from packaging import version
 from datetime import datetime, timedelta, timezone, date
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -2143,9 +2144,107 @@ def inject_custom_css():
             color: #fde68a;
             font-weight: 600;
         }
+
+        /* Sidebar collapse/expand control hardening for Streamlit 1.54+ */
+        [data-testid="stSidebarCollapseButton"],
+        [data-testid="stExpandSidebarButton"] {
+            position: fixed !important;
+            top: 0.9rem !important;
+            left: 0.65rem !important;
+            z-index: 10003 !important;
+            pointer-events: auto !important;
+            opacity: 1 !important;
+        }
+
+        [data-testid="stSidebarCollapseButton"] {
+            width: 2rem !important;
+            height: 2rem !important;
+            border-radius: 999px !important;
+            background: rgba(7, 18, 38, 0.94) !important;
+            border: 1px solid rgba(225, 236, 255, 0.85) !important;
+            box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 10px rgba(123, 214, 255, 0.45) !important;
+        }
+
+        [data-testid="stSidebarCollapseButton"] button,
+        [data-testid="stExpandSidebarButton"] {
+            color: #ffffff !important;
+            background: rgba(7, 18, 38, 0.94) !important;
+            border: 1px solid rgba(225, 236, 255, 0.85) !important;
+            border-radius: 999px !important;
+            box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 10px rgba(123, 214, 255, 0.45) !important;
+            width: 2rem !important;
+            height: 2rem !important;
+            min-width: 2rem !important;
+            min-height: 2rem !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            pointer-events: auto !important;
+            opacity: 1 !important;
+        }
+
+        [data-testid="stSidebarCollapseButton"] button:hover,
+        [data-testid="stExpandSidebarButton"]:hover {
+            background: rgba(17, 36, 74, 0.96) !important;
+            border-color: #ffffff !important;
+        }
+
+        [data-testid="stSidebarCollapseButton"] button:focus-visible,
+        [data-testid="stExpandSidebarButton"]:focus-visible {
+            outline: 2px solid #ffffff !important;
+            outline-offset: 2px !important;
+        }
+
+        [data-testid="stExpandSidebarButton"] {
+            color: #ffffff !important;
+        }
         </style>
         """,
         unsafe_allow_html=True
+    )
+
+
+def inject_sidebar_toggle_fallback_js():
+    """Adds a minimal fallback that hardens sidebar control positioning if CSS did not apply."""
+    if version.parse(st.__version__) < version.parse("1.54.0"):
+        return
+
+    components.html(
+        """
+        <script>
+          (() => {
+            const applyFallback = (el) => {
+              if (!el) return;
+              const r = el.getBoundingClientRect();
+              const computed = window.getComputedStyle(el);
+              const offscreen = r.right < 0 || r.left > window.innerWidth;
+              const notFixed = computed.position !== 'fixed';
+              const weakLayer = Number.parseInt(computed.zIndex || '0', 10) < 10003;
+              if (!(offscreen || notFixed || weakLayer)) return;
+
+              Object.assign(el.style, {
+                position: 'fixed',
+                top: '0.9rem',
+                left: '0.65rem',
+                zIndex: '10003',
+                pointerEvents: 'auto',
+                opacity: '1'
+              });
+            };
+
+            const sync = () => {
+              applyFallback(document.querySelector('[data-testid="stSidebarCollapseButton"]'));
+              applyFallback(document.querySelector('[data-testid="stExpandSidebarButton"]'));
+            };
+
+            sync();
+            const observer = new MutationObserver(sync);
+            observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+            setTimeout(() => observer.disconnect(), 8000);
+          })();
+        </script>
+        """,
+        height=0,
     )
 
 def create_tracking_url(tracking_number: str) -> str:
@@ -2247,6 +2346,7 @@ def main():
     
 
     inject_custom_css()
+    inject_sidebar_toggle_fallback_js()
 
     # Initialize session state
     if "active_filters" not in st.session_state:
