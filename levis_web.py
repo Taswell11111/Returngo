@@ -114,9 +114,12 @@ def load_user_settings() -> UserSettings:
     if USER_SETTINGS_FILE.exists():
         try:
             with open(USER_SETTINGS_FILE, 'rb') as f:
-                return pickle.load(f)
-        except Exception:
-            pass
+                loaded = pickle.load(f)
+                if isinstance(loaded, UserSettings):
+                    return loaded
+                logger.warning("Ignoring invalid user settings payload type: %s", type(loaded).__name__)
+        except (pickle.UnpicklingError, EOFError, OSError, AttributeError, ValueError, TypeError) as e:
+            logger.warning("Unable to load user settings from %s: %s", USER_SETTINGS_FILE, e)
     return UserSettings()
 
 def save_user_settings(settings: UserSettings):
@@ -132,9 +135,12 @@ def load_performance_metrics() -> PerformanceMetrics:
     if PERFORMANCE_FILE.exists():
         try:
             with open(PERFORMANCE_FILE, 'rb') as f:
-                return pickle.load(f)
-        except Exception:
-            pass
+                loaded = pickle.load(f)
+                if isinstance(loaded, PerformanceMetrics):
+                    return loaded
+                logger.warning("Ignoring invalid performance metrics payload type: %s", type(loaded).__name__)
+        except (pickle.UnpicklingError, EOFError, OSError, AttributeError, ValueError, TypeError) as e:
+            logger.warning("Unable to load performance metrics from %s: %s", PERFORMANCE_FILE, e)
     return PerformanceMetrics()
 
 def save_performance_metrics(metrics: PerformanceMetrics):
@@ -145,6 +151,14 @@ def save_performance_metrics(metrics: PerformanceMetrics):
     except Exception as e:
         logger.error(f"Failed to save performance metrics: {e}")
 
+
+def persist_performance_metrics(metrics: PerformanceMetrics):
+    """Persist metrics to disk and update session state when available."""
+    save_performance_metrics(metrics)
+    if "performance_metrics" in st.session_state:
+        st.session_state.performance_metrics = metrics
+
+
 def update_performance_metrics(api_time: float):
     """Update performance metrics with new API call time."""
     metrics = load_performance_metrics()
@@ -153,7 +167,7 @@ def update_performance_metrics(api_time: float):
         metrics.api_call_times = metrics.api_call_times[-100:]
     if metrics.api_call_times:
         metrics.avg_response_time = sum(metrics.api_call_times) / len(metrics.api_call_times)
-    save_performance_metrics(metrics)
+    persist_performance_metrics(metrics)
 
 # ==========================================
 # 2. SAFE UTILITIES
@@ -1217,7 +1231,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
     sync_duration = time.time() - sync_start
     metrics = load_performance_metrics()
     metrics.last_sync_duration = sync_duration
-    save_performance_metrics(metrics)
+    persist_performance_metrics(metrics)
     time.sleep(1)
     
     return df
