@@ -1675,8 +1675,8 @@ def show_rma_actions_dialog(row_data: pd.Series):
 
         # Form to add a new comment
         with st.form(key=f"comment_form_{rma_id}"):
-            new_comment_text = st.text_area("Add a new comment:", height=100, key=f"comment_input_{rma_id}")
-            submit_comment = st.form_submit_button("Post Comment")
+            new_comment_text = st.text_area("Add a new comment:", height=100, key=f"comment_input_{rma_id}", disabled=st.session_state.get("is_busy", False))
+            submit_comment = st.form_submit_button("Post Comment", disabled=st.session_state.get("is_busy", False))
 
             if submit_comment and new_comment_text and new_comment_text.strip():
                 if MY_API_KEY:
@@ -1693,9 +1693,9 @@ def show_rma_actions_dialog(row_data: pd.Series):
 
     with tab_tracking:
         st.markdown("#### Update Tracking")
-        new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking, key=f"tracking_input_{rma_id}")
+        new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking, key=f"tracking_input_{rma_id}", disabled=st.session_state.get("is_busy", False))
 
-        if st.button("Submit Tracking Update", key=f"submit_tracking_{rma_id}"):
+        if st.button("Submit Tracking Update", key=f"submit_tracking_{rma_id}", disabled=st.session_state.get("is_busy", False)):
             if not shipment_id:
                 st.error("Cannot update: No shipment ID found for this RMA.")
             elif new_tracking_number and new_tracking_number.strip():
@@ -1725,9 +1725,9 @@ def show_update_tracking_dialog(row_data: pd.Series):
 
     st.subheader(f"Update Tracking for RMA: {rma_id}")
 
-    new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking)
+    new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking, disabled=st.session_state.get("is_busy", False))
 
-    if st.button("Submit Update"):
+    if st.button("Submit Update", disabled=st.session_state.get("is_busy", False)):
         if not shipment_id:
             st.error("Cannot update: No shipment ID found for this RMA. Please ensure the RMA has a shipment.")
         elif new_tracking_number and new_tracking_number.strip():
@@ -1745,7 +1745,7 @@ def show_data_table_log():
     """Shows the operations log in a dialog."""
     st.subheader("Activity Log")
     show_ops_log()
-    if st.button("Clear Log"):
+    if st.button("Clear Log", disabled=st.session_state.get("is_busy", False)):
         st.session_state.ops_log = []
         st.rerun()
 
@@ -2079,6 +2079,42 @@ def inject_custom_css():
             font-size: 12px;
             margin-top: 10px;
         }
+
+        .busy-overlay-main,
+        .busy-overlay-sidebar {
+            position: fixed;
+            background: rgba(0, 0, 0, 0.45);
+            z-index: 9997;
+            pointer-events: none;
+            backdrop-filter: blur(1px);
+        }
+
+        .busy-overlay-main {
+            top: 0;
+            left: max(21rem, 20%);
+            right: 0;
+            bottom: 0;
+        }
+
+        .busy-overlay-sidebar {
+            top: 0;
+            left: 0;
+            width: min(21rem, 20%);
+            bottom: 0;
+        }
+
+        .processing-banner {
+            position: sticky;
+            top: 0.5rem;
+            z-index: 10000;
+            margin: 0.5rem 0 1rem 0;
+            padding: 0.75rem 1rem;
+            border-radius: 0.5rem;
+            border: 1px solid rgba(253, 224, 71, 0.8);
+            background: rgba(82, 58, 0, 0.9);
+            color: #fde68a;
+            font-weight: 600;
+        }
         </style>
         """,
         unsafe_allow_html=True
@@ -2093,7 +2129,7 @@ def create_tracking_url(tracking_number: str) -> str:
     clean_tracking = tracking_number.replace(" ↻", "").strip()
     return f"https://portal.thecourierguy.co.za/track?ref={clean_tracking}"
 
-def render_metric_card(column, label: str, count_key: str, filter_name: str, help_text: str = ""):
+def render_metric_card(column, label: str, count_key: str, filter_name: str, help_text: str = "", disabled: bool = False):
     """Renders a single metric card and handles its click logic."""
     count = counts.get(count_key, 0)
     is_selected = filter_name in st.session_state.active_filters
@@ -2114,7 +2150,7 @@ def render_metric_card(column, label: str, count_key: str, filter_name: str, hel
         st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
         
         # Visible button for action
-        if st.button("Click to filter", key=f"btn_{filter_name}", width='stretch'):
+        if st.button("Click to filter", key=f"btn_{filter_name}", width='stretch', disabled=disabled):
             toggle_filter(filter_name)
             st.rerun()
             
@@ -2178,6 +2214,8 @@ def main():
             "sync_detail": "Waiting for sync",
             "is_busy": False,
         }
+    if "is_busy" not in st.session_state:
+        st.session_state.is_busy = False
 
     # Top header with blue-red gradient and sparkles
     st.markdown(
@@ -2206,9 +2244,10 @@ def main():
     )
 
     sync_status = st.session_state.get("sync_status", {})
+    is_busy = st.session_state.get("is_busy", False)
     phase_text = sync_status.get("sync_phase", "Idle")
     detail_text = sync_status.get("sync_detail", "")
-    busy_icon = "🟡" if sync_status.get("is_busy") else "🟢"
+    busy_icon = "🟡" if is_busy else "🟢"
     st.markdown(
         f"""
         <div class="sync-time-bar">
@@ -2218,6 +2257,16 @@ def main():
         """,
         unsafe_allow_html=True
     )
+
+    if is_busy:
+        st.markdown(
+            f"""
+            <div class="processing-banner">⏳ Processing… {phase_text} — {detail_text or 'Working...'}</div>
+            <div class="busy-overlay-main"></div>
+            <div class="busy-overlay-sidebar"></div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     # Sidebar
     with st.sidebar:
@@ -2257,32 +2306,56 @@ def main():
 
         # Cache & Sync controls
         st.subheader("Cache & Sync")
-        if st.button("🔄 Clear Cache & Full Refresh", width='stretch', help="Clears all local data and fetches the latest from the API.", key="btn_clear_cache"):
-            with st.spinner("Clearing cache and refreshing data..."):
-                st.cache_data.clear()
-                st.session_state.rma_df = None
-                append_ops_log("Cache cleared. Fetching fresh data.")
-            st.success("Cache cleared! Data will refresh.")
+        if st.button("🔄 Clear Cache & Full Refresh", width='stretch', help="Clears all local data and fetches the latest from the API.", key="btn_clear_cache", disabled=is_busy):
+            st.session_state.is_busy = True
+            update_sync_status("Cache clear/full refresh", "Clearing cache and preparing full refresh...", is_busy=True)
+            try:
+                with st.spinner("Clearing cache and refreshing data..."):
+                    st.cache_data.clear()
+                    st.session_state.rma_df = None
+                    append_ops_log("Cache cleared. Fetching fresh data.")
+                st.success("Cache cleared! Data will refresh.")
+            finally:
+                st.session_state.is_busy = False
+                update_sync_status("Idle", "Waiting for sync", is_busy=False)
             st.rerun()
 
-        if st.button("Sync Pending", width='stretch', help="Fetches the latest data for RMAs currently in 'Pending' status.", key="btn_sync_pending"):
-            with st.spinner("Syncing pending RMAs..."):
-                st.cache_data.clear()
+        if st.button("Sync Pending", width='stretch', help="Fetches the latest data for RMAs currently in 'Pending' status.", key="btn_sync_pending", disabled=is_busy):
+            st.session_state.is_busy = True
+            update_sync_status("Sync pending", "Preparing pending sync...", is_busy=True)
+            try:
+                with st.spinner("Syncing pending RMAs..."):
+                    st.cache_data.clear()
+            finally:
+                st.session_state.is_busy = False
+                update_sync_status("Idle", "Waiting for sync", is_busy=False)
             st.rerun()
         
-        if st.button("Sync Updates", width='stretch', help="Fetches only the RMAs that have been updated since the last sync.", key="btn_sync_updates"):
-            with st.spinner("Syncing RMA updates..."):
-                # This will trigger an incremental sync in fetch_and_cache_data
-                st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
+        if st.button("Sync Updates", width='stretch', help="Fetches only the RMAs that have been updated since the last sync.", key="btn_sync_updates", disabled=is_busy):
+            st.session_state.is_busy = True
+            update_sync_status("Sync updates", "Preparing incremental update sync...", is_busy=True)
+            try:
+                with st.spinner("Syncing RMA updates..."):
+                    # This will trigger an incremental sync in fetch_and_cache_data
+                    st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
+            finally:
+                st.session_state.is_busy = False
+                update_sync_status("Idle", "Waiting for sync", is_busy=False)
             st.rerun()
 
-        if st.button("🚚 Fetch latest courier status", width='stretch', help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs."):
+        if st.button("🚚 Fetch latest courier status", width='stretch', help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs.", disabled=is_busy):
             if st.session_state.rma_df is not None and not st.session_state.rma_df.empty:
-                with st.spinner("Re-scraping all courier statuses..."):
-                    # This new function does the work without calling ReturnGo
-                    updated_df = force_courier_status_refresh(st.session_state.rma_df)
-                    st.session_state.rma_df = updated_df
-                append_ops_log("Courier status refresh complete.")
+                st.session_state.is_busy = True
+                update_sync_status("Courier re-scrape", "Refreshing courier statuses...", is_busy=True)
+                try:
+                    with st.spinner("Re-scraping all courier statuses..."):
+                        # This new function does the work without calling ReturnGo
+                        updated_df = force_courier_status_refresh(st.session_state.rma_df)
+                        st.session_state.rma_df = updated_df
+                    append_ops_log("Courier status refresh complete.")
+                finally:
+                    st.session_state.is_busy = False
+                    update_sync_status("Idle", "Waiting for sync", is_busy=False)
                 st.rerun()
             else:
                 st.warning("No data loaded to refresh. Please do a full refresh first.")
@@ -2290,7 +2363,7 @@ def main():
         st.markdown("---")
         
         # Shutdown button
-        if st.button("Shutdown", key="shutdown_btn", help="Disconnects the session and stops processing.", width='stretch', type="primary"):
+        if st.button("Shutdown", key="shutdown_btn", help="Disconnects the session and stops processing.", width='stretch', type="primary", disabled=is_busy):
             st.session_state.disconnected = True
             st.rerun()
         st.markdown("---")
@@ -2341,7 +2414,13 @@ def main():
 
     # Main content area
     if st.session_state.rma_df is None:
-        st.session_state.rma_df = fetch_and_cache_data()
+        st.session_state.is_busy = True
+        update_sync_status("Initial load", "Loading initial dashboard data...", is_busy=True)
+        try:
+            st.session_state.rma_df = fetch_and_cache_data()
+        finally:
+            st.session_state.is_busy = False
+            update_sync_status("Idle", "Waiting for sync", is_busy=False)
     
     df_raw = st.session_state.rma_df
 
@@ -2382,28 +2461,28 @@ def main():
     # Create metric cards in grid layout
     metric_cols = st.columns(4)
     
-    render_metric_card(metric_cols[0], "Total Open", "Total Open", "All", "Shows all open RMAs.")
-    render_metric_card(metric_cols[1], "Pending", "Pending", "Pending Requests", "Filters for RMAs with 'Pending' status.")
-    render_metric_card(metric_cols[2], "In Transit", "In Transit", "In Transit", "Filters for RMAs currently in transit.")
-    render_metric_card(metric_cols[3], "Received", "Received", "Received", "Filters for RMAs marked as 'Received'.")
+    render_metric_card(metric_cols[0], "Total Open", "Total Open", "All", "Shows all open RMAs.", disabled=is_busy)
+    render_metric_card(metric_cols[1], "Pending", "Pending", "Pending Requests", "Filters for RMAs with 'Pending' status.", disabled=is_busy)
+    render_metric_card(metric_cols[2], "In Transit", "In Transit", "In Transit", "Filters for RMAs currently in transit.", disabled=is_busy)
+    render_metric_card(metric_cols[3], "Received", "Received", "Received", "Filters for RMAs marked as 'Received'.", disabled=is_busy)
 
     # Additional metric cards
     st.markdown("---")
     
     metric_cols2 = st.columns(4)
 
-    render_metric_card(metric_cols2[0], "Issues", "Issues", "Issues", "Filters for RMAs with identified issues (e.g., No Tracking, Flagged).")
-    render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.")
-    render_metric_card(metric_cols2[2], "Approved > Submitted", "Submitted", "Approved > Submitted", "Approved RMAs with 'Submitted to Courier' status.")
-    render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.")
+    render_metric_card(metric_cols2[0], "Issues", "Issues", "Issues", "Filters for RMAs with identified issues (e.g., No Tracking, Flagged).", disabled=is_busy)
+    render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.", disabled=is_busy)
+    render_metric_card(metric_cols2[2], "Approved > Submitted", "Submitted", "Approved > Submitted", "Approved RMAs with 'Submitted to Courier' status.", disabled=is_busy)
+    render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.", disabled=is_busy)
 
     # Third row
     metric_cols3 = st.columns(4)
     
-    render_metric_card(metric_cols3[0], "Courier Cancelled", "Courier Cancelled", "Courier Cancelled", "Shipments cancelled by the courier.")
-    render_metric_card(metric_cols3[1], "No Tracking", "No Tracking", "No Tracking", "Approved/Received RMAs missing a tracking number.")
-    render_metric_card(metric_cols3[2], "Resolution Actioned", "Resolution Actioned", "Resolution Actioned", "RMAs where a refund or exchange has been processed.")
-    render_metric_card(metric_cols3[3], "No Resolution Actioned", "No Resolution Actioned", "No Resolution Actioned", "Received RMAs awaiting a resolution action.")
+    render_metric_card(metric_cols3[0], "Courier Cancelled", "Courier Cancelled", "Courier Cancelled", "Shipments cancelled by the courier.", disabled=is_busy)
+    render_metric_card(metric_cols3[1], "No Tracking", "No Tracking", "No Tracking", "Approved/Received RMAs missing a tracking number.", disabled=is_busy)
+    render_metric_card(metric_cols3[2], "Resolution Actioned", "Resolution Actioned", "Resolution Actioned", "RMAs where a refund or exchange has been processed.", disabled=is_busy)
+    render_metric_card(metric_cols3[3], "No Resolution Actioned", "No Resolution Actioned", "No Resolution Actioned", "Received RMAs awaiting a resolution action.", disabled=is_busy)
 
         # Search bar and View All button
     st.markdown("---")
@@ -2414,9 +2493,10 @@ def main():
             placeholder="🔍 Search Order, RMA, or Tracking...",
             label_visibility="collapsed",
             key="search_query_input",
+            disabled=is_busy,
         )
     with sc3:
-        if st.button("📋 Clear All Filters", width='stretch', type="secondary"):
+        if st.button("📋 Clear All Filters", width='stretch', type="secondary", disabled=is_busy):
             clear_all_filters()
             st.rerun()
 
@@ -2425,7 +2505,7 @@ def main():
         c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 2, 2], vertical_alignment="center")
         
         with c1:
-            st.multiselect("Status", options=ACTIVE_STATUSES, key="status_multi")
+            st.multiselect("Status", options=ACTIVE_STATUSES, key="status_multi", disabled=is_busy)
         
         with c2:
             res_opts = []
@@ -2434,16 +2514,16 @@ def main():
                     x for x in df_enriched["resolution_type"].dropna().unique().tolist() 
                     if x and x != "-"
                 ])
-            st.multiselect("Resolution type", options=res_opts, key="res_multi")
+            st.multiselect("Resolution type", options=res_opts, key="res_multi", disabled=is_busy)
         
         with c3:
-            st.multiselect("Resolution actioned", options=["Yes", "No"], key="actioned_multi")
+            st.multiselect("Resolution actioned", options=["Yes", "No"], key="actioned_multi", disabled=is_busy)
         
         with c4:
-            st.multiselect("Tracking Status", options=COURIER_STATUS_OPTIONS, key="tracking_multi")
+            st.multiselect("Tracking Status", options=COURIER_STATUS_OPTIONS, key="tracking_multi", disabled=is_busy)
         
         with c5:
-            if st.button("🧼 Clear filters", width='stretch', type="secondary"):
+            if st.button("🧼 Clear filters", width='stretch', type="secondary", disabled=is_busy):
                 clear_all_filters()
                 st.rerun()
 
@@ -2454,7 +2534,7 @@ def main():
     # Show active filter
     if st.session_state.active_filters:
         st.info(f"Active Filters: **{', '.join(st.session_state.active_filters)}**")
-        if st.button("Clear Filter"):
+        if st.button("Clear Filter", disabled=is_busy):
             clear_all_filters()
             st.rerun()
 
@@ -2625,9 +2705,10 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             file_name=f"returngo_table_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
             mime="text/csv",
             key="download_table_csv",
+            disabled=st.session_state.get("is_busy", False),
         )
     with col2:
-        if st.button("Autosize", key="autosize_btn"):
+        if st.button("Autosize", key="autosize_btn", disabled=st.session_state.get("is_busy", False)):
             st.session_state.table_autosize = not st.session_state.get("table_autosize", False)
             st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
@@ -2638,12 +2719,12 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     
     action_col1, action_col2 = st.columns([1, 1])
     with action_col1:
-        if st.button("Data table log", key="btn_data_table_log", width='stretch', type="secondary"):
+        if st.button("Data table log", key="btn_data_table_log", width='stretch', type="secondary", disabled=st.session_state.get("is_busy", False)):
             st.session_state["suppress_row_dialog"] = True
             show_data_table_log()
     
     with action_col2:
-        if st.button("📋 Copy all", key="btn_copy_all", width='stretch', type="secondary"):
+        if st.button("📋 Copy all", key="btn_copy_all", width='stretch', type="secondary", disabled=st.session_state.get("is_busy", False)):
             st.session_state["copy_all_payload"] = tsv_text
             st.session_state["suppress_row_dialog"] = True
 
