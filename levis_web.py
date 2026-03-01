@@ -151,6 +151,14 @@ def save_performance_metrics(metrics: PerformanceMetrics):
     except Exception as e:
         logger.error(f"Failed to save performance metrics: {e}")
 
+
+def persist_performance_metrics(metrics: PerformanceMetrics):
+    """Persist metrics to disk and update session state when available."""
+    save_performance_metrics(metrics)
+    if "performance_metrics" in st.session_state:
+        st.session_state.performance_metrics = metrics
+
+
 def update_performance_metrics(api_time: float):
     """Update performance metrics with new API call time."""
     metrics = load_performance_metrics()
@@ -1225,7 +1233,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
     sync_duration = time.time() - sync_start
     metrics = load_performance_metrics()
     metrics.last_sync_duration = sync_duration
-    save_performance_metrics(metrics)
+    persist_performance_metrics(metrics)
     time.sleep(1)
     
     return df
