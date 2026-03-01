@@ -650,13 +650,21 @@ def _fmt_pn_ts(ts: Optional[str]) -> str:
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -> Dict[str, Dict[str, str]]:
+def fetch_pn_latest_status_by_client(
+    start_date: datetime,
+    end_date: datetime,
+    prefetched_inbounds: Optional[List[dict]] = None,
+) -> Dict[str, Dict[str, str]]:
     """Return latest inbound event status per Parcelninja clientId for a date window."""
     enrichment_start = time.perf_counter()
     with create_parcelninja_api_session() as pn_session:
-        inbounds_fetch_start = time.perf_counter()
-        inbounds = fetch_parcelninja_inbounds(start_date, end_date, _session=pn_session, timeout=PN_DEFAULT_TIMEOUT)
-        logger.info("ParcelNinja inbounds list fetch completed in %.2fs", time.perf_counter() - inbounds_fetch_start)
+        if prefetched_inbounds is not None:
+            inbounds = prefetched_inbounds
+            logger.info("ParcelNinja inbounds reused from prefetch (%s records)", len(inbounds))
+        else:
+            inbounds_fetch_start = time.perf_counter()
+            inbounds = fetch_parcelninja_inbounds(start_date, end_date, _session=pn_session, timeout=PN_DEFAULT_TIMEOUT)
+            logger.info("ParcelNinja inbounds list fetch completed in %.2fs", time.perf_counter() - inbounds_fetch_start)
 
         if not inbounds:
             logger.info("ParcelNinja enrichment completed in %.2fs", time.perf_counter() - enrichment_start)
@@ -678,6 +686,7 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
 
         client_status_map: Dict[str, Dict[str, str]] = {}
         fanout_items = list(latest_inbound_by_client.items())
+        logger.info("ParcelNinja unique client IDs considered for status fanout: %s", len(fanout_items))
 
         if len(fanout_items) > PN_MAX_EVENT_FANOUT:
             logger.warning(
@@ -686,6 +695,8 @@ def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -
                 PN_MAX_EVENT_FANOUT,
             )
             fanout_items = fanout_items[:PN_MAX_EVENT_FANOUT]
+
+        logger.info("ParcelNinja event calls issued: %s", len(fanout_items))
 
         event_fanout_start = time.perf_counter()
 
@@ -1449,22 +1460,44 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     if pd.notna(min_approved_date) and pd.notna(max_approved_date):
         update_sync_status("Enriching with ParcelNinja", "Matching ParcelNinja inbounds...", is_busy=True)
-        # Fetch inbounds for the date range of approved RMAs
-        inbounds = fetch_parcelninja_inbounds(min_approved_date, max_approved_date)
-        
+        lookup_window_start = min_approved_date
+        lookup_window_end = max_approved_date
+        status_window_start = min_approved_date - timedelta(days=7)
+        status_window_end = max_approved_date + timedelta(days=7)
+        inbounds_window_start = min(lookup_window_start, status_window_start)
+        inbounds_window_end = max(lookup_window_end, status_window_end)
+
+        prefetched_inbounds = st.session_state.get("pn_sync_prefetched_inbounds")
+        prefetched_range = st.session_state.get("pn_sync_prefetched_inbounds_range")
+        if (
+            prefetched_inbounds is None
+            or prefetched_range is None
+            or prefetched_range[0] != inbounds_window_start
+            or prefetched_range[1] != inbounds_window_end
+        ):
+            prefetched_inbounds = fetch_parcelninja_inbounds(inbounds_window_start, inbounds_window_end)
+            st.session_state["pn_sync_prefetched_inbounds"] = prefetched_inbounds
+            st.session_state["pn_sync_prefetched_inbounds_range"] = (inbounds_window_start, inbounds_window_end)
+
+        inbounds = prefetched_inbounds
+        logger.info("ParcelNinja inbounds fetched once for enrichment: %s", len(inbounds))
+
         # Create a lookup to find a client_id based on customer name and date
         inbounds_lookup = {}
         for inbound in inbounds:
             try:
-                create_date_str = str(inbound.get("createDate", ""))
-                if len(create_date_str) >= 8:
-                    create_date = datetime.strptime(create_date_str[:8], "%Y%m%d").date()
-                    recipient = (inbound.get("pickupInfo") or {}).get("recipient") or ""
-                    client_id = inbound.get("clientId", "")
-                    if recipient and client_id:
-                        normalized_recipient = recipient.lower().strip()
-                        if (create_date, normalized_recipient) not in inbounds_lookup:
-                            inbounds_lookup[(create_date, normalized_recipient)] = client_id
+                create_dt = _parse_pn_ts(str(inbound.get("createDate", "")))
+                if not create_dt:
+                    continue
+                create_date = create_dt.date()
+                if create_date < lookup_window_start.date() or create_date > lookup_window_end.date():
+                    continue
+                recipient = (inbound.get("pickupInfo") or {}).get("recipient") or ""
+                client_id = inbound.get("clientId", "")
+                if recipient and client_id:
+                    normalized_recipient = recipient.lower().strip()
+                    if (create_date, normalized_recipient) not in inbounds_lookup:
+                        inbounds_lookup[(create_date, normalized_recipient)] = client_id
             except (ValueError, TypeError):
                 continue
 
@@ -1473,7 +1506,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 approved_date = row["approved_date"].date()
                 # Match Parcelninja recipient matching used in bounty dashboard
                 normalized_customer_name = str(row["customer_name"]).lower().strip().split(" ")[0]
-                
+
                 # Look for a match in the lookup
                 return inbounds_lookup.get((approved_date, normalized_customer_name), "-")
             return "-"
@@ -1483,10 +1516,13 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         # Now, fetch statuses for all found client_ids in a batch
         df["inbound_status"] = "-"
         df["inbound_update_date"] = "-"
-        
+
         # Get unique, valid client IDs from the dataframe
         has_client_id = (df["client_id"] != "-") & (df["client_id"].notna())
-        
+        unique_client_ids = set(df.loc[has_client_id, "client_id"].astype(str).str.strip()) if has_client_id.any() else set()
+        unique_client_ids.discard("")
+        logger.info("ParcelNinja unique client IDs considered after matching: %s", len(unique_client_ids))
+
         if has_client_id.any():
             matching_count = int(has_client_id.sum())
             update_sync_status(
@@ -1494,12 +1530,13 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 f"Fetching ParcelNinja event history... (0/{matching_count})",
                 is_busy=True,
             )
-            # Use the new batched status fetcher
+            # Use the new batched status fetcher with reused inbounds
             status_map = fetch_pn_latest_status_by_client(
-                min_approved_date - timedelta(days=7), # Add a buffer
-                max_approved_date + timedelta(days=7)
+                status_window_start,
+                status_window_end,
+                prefetched_inbounds=inbounds,
             )
-            
+
             if status_map:
                 update_sync_status(
                     "Enriching with ParcelNinja",
