@@ -92,7 +92,7 @@ USER_SETTINGS_FILE = Path("user_settings.pkl")
 PERFORMANCE_FILE = Path("performance_metrics.pkl")
 KEYBOARD_SHORTCUTS = {
     "1": "Pending Requests",
-    "2": "Approved - Submitted",
+    "2": "RG APPROVED > SUBMITTED TO COURIER",
     "3": "Approved - In Transit",
     "4": "Received",
     "5": "No Tracking",
@@ -1766,7 +1766,7 @@ def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
         "Pending Requests": lambda d: d["status"].str.lower() == "pending",
         "Received": lambda d: d["status"].str.lower() == "received",
         "Courier Cancelled": lambda d: d["tracking_status"].str.lower().str.contains("courier cancelled", na=False),
-        "Approved > Submitted": lambda d: (d["status"].str.lower() == "approved") & d["tracking_status"].str.lower().str.contains("submitted to courier", na=False),
+        "RG APPROVED > SUBMITTED TO COURIER": lambda d: (d["status"].str.lower() == "approved") & d["tracking_status"].str.lower().str.contains("submitted to courier", na=False),
         "Approved > Delivered": lambda d: (d["status"].str.lower() == "approved") & d["tracking_status"].str.lower().str.contains("delivered", na=False),
         "No Tracking": lambda d: (d["status"].str.lower().isin(["approved", "received"])) & ((d["tracking_number"] == "") | (d["tracking_number"] == "-")),
         "Resolution Actioned": lambda d: d["resolution_actioned"].str.lower() == "yes",
@@ -1930,27 +1930,37 @@ def inject_custom_css():
         
         /* Metric cards */
         .metric-card {
-            background: linear-gradient(135deg, rgba(30, 30, 30, 0.9), rgba(50, 50, 50, 0.9));
-            border: 1px solid rgba(100, 100, 100, 0.3);
+            --card-accent: #3a8dff;
+            --count-color: #7bd6ff;
+            background: linear-gradient(145deg, rgba(22, 32, 50, 0.95), rgba(40, 60, 90, 0.88));
+            border: 1px solid color-mix(in srgb, var(--card-accent) 55%, #ffffff 20%);
             border-radius: 10px;
             padding: 15px;
             text-align: center;
-            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
-            transition: transform 0.2s, box-shadow 0.2s;
+            box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+            transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
             cursor: pointer;
             margin-bottom: 10px;
         }
+
+        .metric-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 18px rgba(0, 0, 0, 0.42);
+            border-color: color-mix(in srgb, var(--card-accent) 70%, #ffffff 20%);
+        }
         
         .metric-card.selected {
-            border: 2px solid #00ff00;
-            box-shadow: 0 0 15px rgba(0, 255, 0, 0.5);
+            border: 2px solid #ffffff;
+            box-shadow: 0 0 0 2px var(--card-accent), 0 0 22px color-mix(in srgb, var(--card-accent) 55%, transparent);
+            background: linear-gradient(145deg, rgba(28, 42, 66, 0.98), rgba(56, 82, 124, 0.9));
         }
         
         .metric-card .count {
             font-size: 32px;
             font-weight: bold;
-            color: #00ff00;
+            color: var(--count-color);
             margin-bottom: 5px;
+            text-shadow: 0 0 8px color-mix(in srgb, var(--count-color) 45%, transparent);
         }
         
         .metric-card .label {
@@ -1972,6 +1982,24 @@ def inject_custom_css():
         .filter-button-wrapper:hover {
             transform: translateY(-3px);
             box-shadow: 0 6px 10px rgba(0, 0, 0, 0.4);
+        }
+
+        .metric-filter-toggle [data-testid="stCheckbox"] {
+            border: 1px solid rgba(175, 188, 214, 0.45);
+            border-radius: 8px;
+            padding: 6px 8px;
+            background: rgba(18, 24, 36, 0.82);
+        }
+
+        .metric-filter-toggle [data-testid="stCheckbox"] label {
+            color: #f1f5fb;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .metric-filter-toggle [data-testid="stCheckbox"] input:focus-visible + div {
+            outline: 2px solid #ffffff;
+            outline-offset: 2px;
         }
         
         /* Performance metrics inline */
@@ -2093,31 +2121,56 @@ def create_tracking_url(tracking_number: str) -> str:
     clean_tracking = tracking_number.replace(" ↻", "").strip()
     return f"https://portal.thecourierguy.co.za/track?ref={clean_tracking}"
 
-def render_metric_card(column, label: str, count_key: str, filter_name: str, help_text: str = ""):
+def on_metric_filter_checkbox_change(filter_name: str, label: str, checkbox_key: str):
+    """Synchronizes checkbox state with filter state and shows feedback toasts."""
+    is_checked = bool(st.session_state.get(checkbox_key, False))
+    is_active = filter_name in st.session_state.active_filters
+
+    if is_checked != is_active:
+        toggle_filter(filter_name)
+
+    if is_checked:
+        st.toast(f"{label} Selected")
+    else:
+        st.toast(f"{label} Deselected")
+
+
+def render_metric_card(
+    column,
+    label: str,
+    count_key: str,
+    filter_name: str,
+    help_text: str = "",
+    card_accent: str = "#3a8dff",
+    count_color: str = "#7bd6ff",
+):
     """Renders a single metric card and handles its click logic."""
     count = counts.get(count_key, 0)
     is_selected = filter_name in st.session_state.active_filters
+    checkbox_key = f"filter_checkbox_{filter_name}"
+
+    if st.session_state.get(checkbox_key) != is_selected:
+        st.session_state[checkbox_key] = is_selected
     
     card_class = "metric-card selected" if is_selected else "metric-card"
     
     with column:
         st.markdown(
             f"""
-            <div class='{card_class}' title='{help_text}'>
+            <div class='{card_class}' title='{help_text}' style='--card-accent:{card_accent}; --count-color:{count_color};'>
                 <div class='count'>{count}</div>
                 <div class='label'>{label}</div>
             </div>
             """,
             unsafe_allow_html=True
         )
-        # Wrapper for hover effect
-        st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
-        
-        # Visible button for action
-        if st.button("Click to filter", key=f"btn_{filter_name}", width='stretch'):
-            toggle_filter(filter_name)
-            st.rerun()
-            
+        st.markdown("<div class='filter-button-wrapper metric-filter-toggle'>", unsafe_allow_html=True)
+        st.checkbox(
+            "Apply filter",
+            key=checkbox_key,
+            on_change=on_metric_filter_checkbox_change,
+            args=(filter_name, label, checkbox_key),
+        )
         st.markdown("</div>", unsafe_allow_html=True)
 
 # ==========================================
@@ -2382,28 +2435,28 @@ def main():
     # Create metric cards in grid layout
     metric_cols = st.columns(4)
     
-    render_metric_card(metric_cols[0], "Total Open", "Total Open", "All", "Shows all open RMAs.")
-    render_metric_card(metric_cols[1], "Pending", "Pending", "Pending Requests", "Filters for RMAs with 'Pending' status.")
-    render_metric_card(metric_cols[2], "In Transit", "In Transit", "In Transit", "Filters for RMAs currently in transit.")
-    render_metric_card(metric_cols[3], "Received", "Received", "Received", "Filters for RMAs marked as 'Received'.")
+    render_metric_card(metric_cols[0], "Total Open", "Total Open", "All", "Shows all open RMAs.", card_accent="#57a6ff", count_color="#b9dbff")
+    render_metric_card(metric_cols[1], "Pending", "Pending", "Pending Requests", "Filters for RMAs with 'Pending' status.", card_accent="#f0b429", count_color="#ffd88a")
+    render_metric_card(metric_cols[2], "In Transit", "In Transit", "In Transit", "Filters for RMAs currently in transit.", card_accent="#22d3ee", count_color="#8ff3ff")
+    render_metric_card(metric_cols[3], "Received", "Received", "Received", "Filters for RMAs marked as 'Received'.", card_accent="#34d399", count_color="#a7f3d0")
 
     # Additional metric cards
     st.markdown("---")
     
     metric_cols2 = st.columns(4)
 
-    render_metric_card(metric_cols2[0], "Issues", "Issues", "Issues", "Filters for RMAs with identified issues (e.g., No Tracking, Flagged).")
-    render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.")
-    render_metric_card(metric_cols2[2], "Approved > Submitted", "Submitted", "Approved > Submitted", "Approved RMAs with 'Submitted to Courier' status.")
-    render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.")
+    render_metric_card(metric_cols2[0], "Issues", "Issues", "Issues", "Filters for RMAs with identified issues (e.g., No Tracking, Flagged).", card_accent="#fb7185", count_color="#fecdd3")
+    render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.", card_accent="#e879f9", count_color="#f5d0fe")
+    render_metric_card(metric_cols2[2], "RG APPROVED > SUBMITTED TO COURIER", "Submitted", "RG APPROVED > SUBMITTED TO COURIER", "Approved RMAs with 'Submitted to Courier' status.", card_accent="#38bdf8", count_color="#bae6fd")
+    render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.", card_accent="#22c55e", count_color="#bbf7d0")
 
     # Third row
     metric_cols3 = st.columns(4)
     
-    render_metric_card(metric_cols3[0], "Courier Cancelled", "Courier Cancelled", "Courier Cancelled", "Shipments cancelled by the courier.")
-    render_metric_card(metric_cols3[1], "No Tracking", "No Tracking", "No Tracking", "Approved/Received RMAs missing a tracking number.")
-    render_metric_card(metric_cols3[2], "Resolution Actioned", "Resolution Actioned", "Resolution Actioned", "RMAs where a refund or exchange has been processed.")
-    render_metric_card(metric_cols3[3], "No Resolution Actioned", "No Resolution Actioned", "No Resolution Actioned", "Received RMAs awaiting a resolution action.")
+    render_metric_card(metric_cols3[0], "Courier Cancelled", "Courier Cancelled", "Courier Cancelled", "Shipments cancelled by the courier.", card_accent="#f97316", count_color="#fdba74")
+    render_metric_card(metric_cols3[1], "No Tracking", "No Tracking", "No Tracking", "Approved/Received RMAs missing a tracking number.", card_accent="#f59e0b", count_color="#fde68a")
+    render_metric_card(metric_cols3[2], "Resolution Actioned", "Resolution Actioned", "Resolution Actioned", "RMAs where a refund or exchange has been processed.", card_accent="#14b8a6", count_color="#99f6e4")
+    render_metric_card(metric_cols3[3], "No Resolution Actioned", "No Resolution Actioned", "No Resolution Actioned", "Received RMAs awaiting a resolution action.", card_accent="#ef4444", count_color="#fecaca")
 
         # Search bar and View All button
     st.markdown("---")
