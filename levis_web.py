@@ -63,6 +63,9 @@ PARCELNINJA_PASSWORD = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
 CACHE_EXPIRY_HOURS = 24
 COURIER_REFRESH_HOURS = 12
 MAX_WORKERS = 3
+PN_MAX_EVENT_WORKERS = 8
+PN_MAX_EVENT_FANOUT = 500
+PN_DEFAULT_TIMEOUT = 20
 RG_RPS = 2
 SYNC_OVERLAP_MINUTES = 35
 
@@ -269,6 +272,25 @@ def _build_parcelninja_auth_header() -> str:
     auth_str = f"{PARCELNINJA_USERNAME}:{PARCELNINJA_PASSWORD}"
     encoded_auth_str = base64.b64encode(auth_str.encode("utf-8")).decode("utf-8")
     return f"Basic {encoded_auth_str}"
+
+
+def create_parcelninja_api_session() -> requests.Session:
+    """Create a dedicated ParcelNinja API session with retry/backoff for transient failures."""
+    session = requests.Session()
+    retry_strategy = Retry(
+        total=4,
+        connect=4,
+        read=4,
+        status=4,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        backoff_factor=0.6,
+        respect_retry_after_header=True,
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=PN_MAX_EVENT_WORKERS, pool_maxsize=PN_MAX_EVENT_WORKERS * 2)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 def get_parcel_session() -> requests.Session:
     """Creates a dedicated session for the Parcel Ninja scraper with retries."""
@@ -630,59 +652,91 @@ def _fmt_pn_ts(ts: Optional[str]) -> str:
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_pn_latest_status_by_client(start_date: datetime, end_date: datetime) -> Dict[str, Dict[str, str]]:
     """Return latest inbound event status per Parcelninja clientId for a date window."""
-    inbounds = fetch_parcelninja_inbounds(start_date, end_date)
-    if not inbounds:
-        return {}
+    enrichment_start = time.perf_counter()
+    with create_parcelninja_api_session() as pn_session:
+        inbounds_fetch_start = time.perf_counter()
+        inbounds = fetch_parcelninja_inbounds(start_date, end_date, _session=pn_session, timeout=PN_DEFAULT_TIMEOUT)
+        logger.info("ParcelNinja inbounds list fetch completed in %.2fs", time.perf_counter() - inbounds_fetch_start)
 
-    latest_inbound_by_client: Dict[str, dict] = {}
-    for ib in inbounds:
-        client_id = str(ib.get("clientId", "")).strip()
-        if not client_id:
-            continue
-        
-        create_dt = _parse_pn_ts(str(ib.get("createDate", "")))
+        if not inbounds:
+            logger.info("ParcelNinja enrichment completed in %.2fs", time.perf_counter() - enrichment_start)
+            return {}
 
-        current = latest_inbound_by_client.get(client_id)
-        current_dt = _parse_pn_ts(str(current.get("createDate", ""))) if current else None
+        latest_inbound_by_client: Dict[str, dict] = {}
+        for ib in inbounds:
+            client_id = str(ib.get("clientId", "")).strip()
+            if not client_id:
+                continue
 
-        if create_dt and (current_dt is None or create_dt > current_dt):
-            latest_inbound_by_client[client_id] = ib
+            create_dt = _parse_pn_ts(str(ib.get("createDate", "")))
 
-    client_status_map: Dict[str, Dict[str, str]] = {}
-    
-    for client_id, summary in latest_inbound_by_client.items():
-        inbound_id = summary.get("id")
-        if not inbound_id:
-            continue
-        
-        detail = fetch_inbound_events(inbound_id, client_id)
-        events = (detail or {}).get("events", [])
-        
-        latest_ev: Dict[str, Any] = {}
-        if events and isinstance(events, list):
-            parsed_events = [
-                (ev, _parse_pn_ts(str(ev.get("timeStamp", ""))))
-                for ev in events
-                if isinstance(ev, dict)
-            ]
-            valid_events = [(ev, ts) for ev, ts in parsed_events if ts is not None]
+            current = latest_inbound_by_client.get(client_id)
+            current_dt = _parse_pn_ts(str(current.get("createDate", ""))) if current else None
 
-            if valid_events:
-                latest_ev = max(valid_events, key=lambda item: item[1])[0]
-            else:
-                # Fallback to API list ordering when all event timestamps are missing/invalid.
-                latest_ev = events[0] if isinstance(events[0], dict) else {}
-        
-        client_status_map[client_id] = {
-            "inbound_status": latest_ev.get("description") or "-",
-            "inbound_update_date": _fmt_pn_ts(latest_ev.get("timeStamp")) if latest_ev else "-",
-        }
+            if create_dt and (current_dt is None or create_dt > current_dt):
+                latest_inbound_by_client[client_id] = ib
 
-    return client_status_map
+        client_status_map: Dict[str, Dict[str, str]] = {}
+        fanout_items = list(latest_inbound_by_client.items())
 
+        if len(fanout_items) > PN_MAX_EVENT_FANOUT:
+            logger.warning(
+                "ParcelNinja event fanout queue size %s exceeds threshold %s; truncating queue for safety.",
+                len(fanout_items),
+                PN_MAX_EVENT_FANOUT,
+            )
+            fanout_items = fanout_items[:PN_MAX_EVENT_FANOUT]
+
+        event_fanout_start = time.perf_counter()
+
+        def _fetch_client_status(client_summary: Tuple[str, dict]) -> Optional[Tuple[str, Dict[str, str]]]:
+            client_id, summary = client_summary
+            inbound_id = summary.get("id")
+            if not inbound_id:
+                return None
+
+            detail = fetch_inbound_events(inbound_id, client_id, _session=pn_session, timeout=PN_DEFAULT_TIMEOUT)
+            events = (detail or {}).get("events", [])
+
+            latest_ev: Dict[str, Any] = {}
+            if events and isinstance(events, list):
+                parsed_events = [
+                    (ev, _parse_pn_ts(str(ev.get("timeStamp", ""))))
+                    for ev in events
+                    if isinstance(ev, dict)
+                ]
+                valid_events = [(ev, ts) for ev, ts in parsed_events if ts is not None]
+
+                if valid_events:
+                    latest_ev = max(valid_events, key=lambda item: item[1])[0]
+                else:
+                    # Fallback to API list ordering when all event timestamps are missing/invalid.
+                    latest_ev = events[0] if isinstance(events[0], dict) else {}
+
+            return client_id, {
+                "inbound_status": latest_ev.get("description") or "-",
+                "inbound_update_date": _fmt_pn_ts(latest_ev.get("timeStamp")) if latest_ev else "-",
+            }
+
+        fanout_workers = min(PN_MAX_EVENT_WORKERS, max(1, len(fanout_items)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=fanout_workers) as executor:
+            for result in executor.map(_fetch_client_status, fanout_items):
+                if not result:
+                    continue
+                client_id, status = result
+                client_status_map[client_id] = status
+
+        logger.info("ParcelNinja event fetch fanout completed in %.2fs", time.perf_counter() - event_fanout_start)
+        logger.info("ParcelNinja enrichment completed in %.2fs", time.perf_counter() - enrichment_start)
+        return client_status_map
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List[dict]:
+def fetch_parcelninja_inbounds(
+    start_date: datetime,
+    end_date: datetime,
+    _session: Optional[requests.Session] = None,
+    timeout: float = PN_DEFAULT_TIMEOUT,
+) -> List[dict]:
     """
     Retrieves inbounds from the ParcelNinja API for a given date range.
     """
@@ -700,10 +754,12 @@ def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List
 
     url = "https://storeapi.parcelninja.com/api/v1/inbounds/"
     all_inbounds = []
-    
+    session = _session or requests.Session()
+
     while True:
+        response = None
         try:
-            response = requests.get(url, headers=headers, params=params)
+            response = session.get(url, headers=headers, params=params, timeout=timeout)
             response.raise_for_status()  # Raise an exception for bad status codes
             data = response.json()
             inbounds = data.get("inbounds", [])
@@ -728,7 +784,12 @@ def fetch_parcelninja_inbounds(start_date: datetime, end_date: datetime) -> List
     return all_inbounds
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_inbound_events(inbound_id: int, client_id: str) -> Optional[dict]:
+def fetch_inbound_events(
+    inbound_id: int,
+    client_id: str,
+    _session: Optional[requests.Session] = None,
+    timeout: float = PN_DEFAULT_TIMEOUT,
+) -> Optional[dict]:
     """
     Retrieves events for a specific inbound from the ParcelNinja API.
     """
@@ -751,7 +812,8 @@ def fetch_inbound_events(inbound_id: int, client_id: str) -> Optional[dict]:
     url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id_int}/events"
     
     try:
-        response = requests.get(url, headers=headers)
+        session = _session or requests.Session()
+        response = session.get(url, headers=headers, timeout=timeout)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.HTTPError as http_err:
@@ -973,6 +1035,28 @@ def set_last_sync(sync_time: datetime):
     st.session_state.last_sync_time = sync_time
 
 
+def update_sync_status(phase: str, detail: str = "", is_busy: Optional[bool] = None, log_activity: bool = True):
+    """Update multi-phase sync status in session state and optionally log transitions."""
+    status = st.session_state.get("sync_status", {})
+    previous_phase = status.get("sync_phase")
+    previous_detail = status.get("sync_detail")
+    previous_busy = status.get("is_busy")
+
+    if is_busy is None:
+        is_busy = bool(previous_busy)
+
+    st.session_state.sync_status = {
+        "sync_phase": phase,
+        "sync_detail": detail,
+        "is_busy": is_busy,
+    }
+
+    changed = (phase != previous_phase) or (detail != previous_detail) or (is_busy != previous_busy)
+    if log_activity and changed:
+        suffix = f" — {detail}" if detail else ""
+        append_ops_log(f"Sync phase: {phase}{suffix}")
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def load_open_rmas() -> List[dict]:
     """Compatibility cache function kept for legacy sync integrations."""
@@ -1025,6 +1109,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
         return pd.DataFrame()
 
     progress_bar = st.progress(0, text="Starting data sync...")
+    update_sync_status("Fetching ReturnGO data", "Starting data sync...", is_busy=True)
 
     logger.info("Cache miss. Fetching all active RMAs from ReturnGo API...")
     sync_start = time.time()
@@ -1035,6 +1120,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
     for i, status_val in enumerate(ACTIVE_STATUSES):
         # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
+        update_sync_status("Fetching ReturnGO data", progress_text, is_busy=True)
         progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text) # type: ignore
         logger.info(f"Fetching RMAs with status: {status_val}")
         batch = fetch_returngo_rmas(
@@ -1085,7 +1171,9 @@ def fetch_and_cache_data() -> pd.DataFrame:
     # 2. Concurrently process all RMAs
     processed_results = []
     total_rmas = len(all_rmas_list)
-    progress_bar.progress(0.5, text=f"Processing {total_rmas} RMA details...")
+    details_text = f"Processing {total_rmas} RMA details..."
+    update_sync_status("Fetching ReturnGO data", details_text, is_busy=True)
+    progress_bar.progress(0.5, text=details_text)
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         future_to_rma = {executor.submit(process_rma, rma): rma for rma in all_rmas_list}
         for i, future in enumerate(concurrent.futures.as_completed(future_to_rma)):
@@ -1097,7 +1185,8 @@ def fetch_and_cache_data() -> pd.DataFrame:
     
     logger.info(f"Successfully processed details for {len(processed_results)} RMAs.")
 
-    progress_bar.progress(1.0, text="Sync complete!")
+    update_sync_status("Fetching ReturnGO data", "ReturnGO data fetched", is_busy=True)
+    progress_bar.progress(1.0, text="ReturnGO data fetched")
 
     if not processed_results:
         return pd.DataFrame()
@@ -1359,6 +1448,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     max_approved_date = df["approved_date"].max()
 
     if pd.notna(min_approved_date) and pd.notna(max_approved_date):
+        update_sync_status("Enriching with ParcelNinja", "Matching ParcelNinja inbounds...", is_busy=True)
         # Fetch inbounds for the date range of approved RMAs
         inbounds = fetch_parcelninja_inbounds(min_approved_date, max_approved_date)
         
@@ -1398,6 +1488,12 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         has_client_id = (df["client_id"] != "-") & (df["client_id"].notna())
         
         if has_client_id.any():
+            matching_count = int(has_client_id.sum())
+            update_sync_status(
+                "Enriching with ParcelNinja",
+                f"Fetching ParcelNinja event history... (0/{matching_count})",
+                is_busy=True,
+            )
             # Use the new batched status fetcher
             status_map = fetch_pn_latest_status_by_client(
                 min_approved_date - timedelta(days=7), # Add a buffer
@@ -1405,9 +1501,19 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             )
             
             if status_map:
+                update_sync_status(
+                    "Enriching with ParcelNinja",
+                    f"Fetching ParcelNinja event history... ({len(status_map)}/{matching_count})",
+                    is_busy=True,
+                )
+                update_sync_status("Enriching with ParcelNinja", "Applying inbound statuses...", is_busy=True)
                 # Map the statuses back to the dataframe
                 df.loc[has_client_id, "inbound_status"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_status", "-"))
                 df.loc[has_client_id, "inbound_update_date"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_update_date", "-"))
+            else:
+                update_sync_status("Enriching with ParcelNinja", "Applying inbound statuses...", is_busy=True)
+        else:
+            update_sync_status("Enriching with ParcelNinja", "Applying inbound statuses...", is_busy=True)
 
     else:
         df["client_id"] = "-"
@@ -1471,8 +1577,14 @@ def append_ops_log(message: str):
     """Appends a message to the in-memory ops log for display."""
     if "ops_log" not in st.session_state:
         st.session_state.ops_log = []
+    sync_status = st.session_state.get("sync_status", {})
+    sync_phase = sync_status.get("sync_phase") or "Idle"
+    sync_detail = sync_status.get("sync_detail") or ""
+    phase_suffix = f" | phase={sync_phase}"
+    if sync_detail:
+        phase_suffix += f" ({sync_detail})"
     timestamp = datetime.now().strftime("%Y-%m-d %H:%M:%S")
-    st.session_state.ops_log.append(f"[{timestamp}] {message}")
+    st.session_state.ops_log.append(f"[{timestamp}] {message}{phase_suffix}")
 
 
 def show_ops_log():
@@ -2023,6 +2135,12 @@ def main():
         st.session_state.performance_metrics = load_performance_metrics()
     if 'rma_df' not in st.session_state:
         st.session_state.rma_df = None
+    if "sync_status" not in st.session_state:
+        st.session_state.sync_status = {
+            "sync_phase": "Idle",
+            "sync_detail": "Waiting for sync",
+            "is_busy": False,
+        }
 
     # Top header with blue-red gradient and sparkles
     st.markdown(
@@ -2045,6 +2163,20 @@ def main():
         f"""
         <div class="connection-status">
             🟢 Connected to store: <strong>{STORE_URL}</strong>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    sync_status = st.session_state.get("sync_status", {})
+    phase_text = sync_status.get("sync_phase", "Idle")
+    detail_text = sync_status.get("sync_detail", "")
+    busy_icon = "🟡" if sync_status.get("is_busy") else "🟢"
+    st.markdown(
+        f"""
+        <div class="sync-time-bar">
+            {busy_icon} <strong>Sync phase:</strong> {phase_text}<br/>
+            <span>{detail_text or "No active work"}</span>
         </div>
         """,
         unsafe_allow_html=True
@@ -2177,6 +2309,7 @@ def main():
     df_raw = st.session_state.rma_df
 
     df_enriched = enrich_rma_dataframe(df_raw)
+    update_sync_status("Sync complete", "Data ready for rendering", is_busy=False)
     counts = compute_counts(df_enriched)
 
     # REQUESTED TIMELINE GRAPH
