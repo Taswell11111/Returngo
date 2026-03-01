@@ -118,7 +118,7 @@ def load_user_settings() -> UserSettings:
                 if isinstance(loaded, UserSettings):
                     return loaded
                 logger.warning("Ignoring invalid user settings payload type: %s", type(loaded).__name__)
-        except (pickle.UnpicklingError, EOFError, OSError, AttributeError, ValueError, TypeError) as e:
+        except Exception as e:
             logger.warning("Unable to load user settings from %s: %s", USER_SETTINGS_FILE, e)
     return UserSettings()
 
@@ -139,7 +139,7 @@ def load_performance_metrics() -> PerformanceMetrics:
                 if isinstance(loaded, PerformanceMetrics):
                     return loaded
                 logger.warning("Ignoring invalid performance metrics payload type: %s", type(loaded).__name__)
-        except (pickle.UnpicklingError, EOFError, OSError, AttributeError, ValueError, TypeError) as e:
+        except Exception as e:
             logger.warning("Unable to load performance metrics from %s: %s", PERFORMANCE_FILE, e)
     return PerformanceMetrics()
 
@@ -167,7 +167,9 @@ def update_performance_metrics(api_time: float):
         metrics.api_call_times = metrics.api_call_times[-100:]
     if metrics.api_call_times:
         metrics.avg_response_time = sum(metrics.api_call_times) / len(metrics.api_call_times)
-    persist_performance_metrics(metrics)
+    save_performance_metrics(metrics)
+    if "performance_metrics" in st.session_state:
+        st.session_state.performance_metrics = metrics
 
 # ==========================================
 # 2. SAFE UTILITIES

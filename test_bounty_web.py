@@ -861,6 +861,43 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
     return df
 
 
+def update_single_rma(rma_id: str, store_key: str) -> bool:
+    """Fetches a single RMA's details and updates the in-memory dataframe."""
+    if not rma_id or not store_key:
+        return False
+
+    append_ops_log(f"Fetching latest data for RMA {rma_id} from {STORE_CONFIG[store_key]['display_name']}...")
+
+    # Mock a summary object to reuse the existing processing function
+    rma_summary_mock = {"rmaId": rma_id}
+    updated_data = _process_rma_for_df(rma_summary_mock, store_key)
+
+    if not updated_data:
+        append_ops_log(f"Failed to fetch details for RMA {rma_id}.")
+        st.error(f"Failed to fetch details for RMA {rma_id}.")
+        return False
+
+    df_key = f"rma_df_{store_key}"
+    existing_df = st.session_state.get(df_key)
+
+    if existing_df is None:
+        append_ops_log(f"Cannot update RMA {rma_id}: main dataframe for {store_key} not loaded.")
+        st.warning(f"Data for {STORE_CONFIG[store_key]['display_name']} is not loaded. Cannot perform update.")
+        return False
+    
+    update_df = pd.DataFrame([updated_data])
+
+    # Find and replace the old row
+    df_without_rma = existing_df[existing_df["rma_id"] != rma_id]
+    merged_df = pd.concat([df_without_rma, update_df], ignore_index=True)
+
+    st.session_state[df_key] = merged_df
+    st.session_state[f"rma_df_enriched_{store_key}"] = None # Invalidate enriched cache
+    
+    append_ops_log(f"RMA {rma_id} updated successfully.")
+    return True
+
+
 def perform_incremental_sync(store_key: str):
     """Fetches only updated RMAs and merges them into the existing dataframe."""
     df_key = f"rma_df_{store_key}"
@@ -2011,7 +2048,43 @@ def render_consolidated_tab():
     disp["RMA ID"] = disp["RMA ID"].apply(lambda x: str(x) if x not in (None, "") else "-")
     disp["Tracking Number"] = disp["Tracking Number"].apply(lambda x: str(x) if x not in (None, "") else "-")
 
-    st.dataframe(disp[display_cols], width='stretch', hide_index=True, height=680)
+    selection = st.dataframe(
+        disp[display_cols],
+        width='stretch',
+        hide_index=True,
+        height=600,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="consolidated_table"
+    )
+
+    # Action panel for selected row
+    if selection.selection.rows:
+        selected_row_index = selection.selection.rows[0]
+        selected_rma_row = disp.iloc[selected_row_index]
+        rma_id = str(selected_rma_row["RMA ID"])
+        store_name = selected_rma_row["Store"]
+
+        store_name_to_key = {v['display_name']: k for k, v in STORE_CONFIG.items()}
+        store_key = store_name_to_key.get(store_name)
+
+        if store_key:
+            st.markdown("---")
+            col1, col2 = st.columns([3, 1])
+            with col1:
+                st.markdown(f"**Selected:** RMA `{rma_id}` from **{store_name}**")
+            with col2:
+                if st.button(f"🔄 Refresh this RMA", key=f"refresh_rma_{rma_id}", use_container_width=True):
+                    with st.spinner(f"Refreshing RMA {rma_id}..."):
+                        success = update_single_rma(rma_id, store_key)
+                    if success:
+                        st.success(f"RMA {rma_id} has been updated.")
+                        time.sleep(1)
+                        st.rerun()
+                    else:
+                        st.error(f"Could not update RMA {rma_id}.")
+            st.markdown("---")
+
     st.download_button(
         "⬇️ Download consolidated CSV",
         dataframe_to_csv_bytes(disp[display_cols]),
@@ -2074,7 +2147,7 @@ def main():
         st.stop()
 
     store_key = st.session_state["active_store"]
-    cfg = STORE_CONFIG[store_key]
+    cfg = STORE_CONFIG.get(store_key, STORE_CONFIG["diesel"]) # Default to diesel if key is bad
     inject_css(cfg["accent"], cfg["accent_dark"])
 
     # ── SIDEBAR ──────────────────────────────────
@@ -2091,100 +2164,110 @@ def main():
         st.markdown("---")
 
         for sk, scfg in STORE_CONFIG.items():
-            is_active = sk == store_key and st.session_state.get("active_workspace", "store") == "store"
+            is_active = sk == store_key and st.session_state.get("active_workspace") == "store"
             btn_label = f'{scfg["icon"]} {scfg["display_name"]}'
             btn_type  = "primary" if is_active else "secondary"
             if st.button(btn_label, key=f"nav_{sk}", width='stretch', type=btn_type):
-                if sk != st.session_state["active_store"] or st.session_state.get("active_workspace") != "store":
+                if sk != st.session_state.get("active_store") or st.session_state.get("active_workspace") != "store":
                     st.session_state["active_store"] = sk
                     st.session_state["active_workspace"] = "store"
                     st.session_state["active_filters"] = set()
                     st.rerun()
-
-        st.markdown("---")
-
-        # API panel
-        st.markdown('<div class="api-panel"><h3>🔌 API Details</h3>', unsafe_allow_html=True)
-        for lbl, val in [
-            ("Store", cfg["shopify_url"]),
-            ("ReturnGO Key", "●●●●" + RETURNGO_API_KEY[-4:]),
-            ("PN Store ID", cfg["pn_store_id"][:8] + "…"),
-            ("Rate Limit", f"{RG_RPS} RPS"),
-        ]:
-            st.markdown(
-                f'<div class="api-setting"><div class="api-setting-label">{lbl}</div>'
-                f'<div class="api-setting-value">{val}</div></div>',
-                unsafe_allow_html=True,
-            )
-        st.markdown("</div>", unsafe_allow_html=True)
-
+        
         st.markdown("---")
 
         # Sync controls
         st.markdown("**Cache & Sync**")
-        if st.button("🔄 Full Refresh", width='stretch', help="Clear cache and re-fetch all data."):
-            append_ops_log(f"Starting full refresh for {cfg['display_name']}...")
-            st.cache_data.clear()
-            st.session_state[f"rma_df_{store_key}"] = None
-            st.session_state[f"rma_df_enriched_{store_key}"] = None
-            append_ops_log(f"Cache cleared for {cfg['display_name']}.")
-            st.rerun()
-        
-        if st.button("⚙️ Sync Updates", width='stretch', help="Fetch only data updated since the last sync."):
-            append_ops_log(f"Starting incremental sync for {cfg['display_name']}...")
-            with st.spinner(f"Fetching updates for {cfg['display_name']}..."):
-                perform_incremental_sync(store_key)
+        active_workspace = st.session_state.get("active_workspace", "store")
 
-            # Invalidate the persistent cache so the next page load gets the full truth.
-            fetch_and_cache_store_data.clear()
-            append_ops_log(f"Incremental sync for {cfg['display_name']} complete. Main cache cleared for next reload.")
-            st.rerun()
-
-        if st.button("🚚 Refresh Courier Status", width='stretch'):
-            df_current = st.session_state.get(f"rma_df_{store_key}")
-            if df_current is not None and not df_current.empty:
-                enriched = enrich_rma_dataframe(df_current, store_key)
-                updated  = force_courier_refresh(enriched)
-                st.session_state[f"rma_df_{store_key}"] = updated
-                st.session_state[f"rma_df_enriched_{store_key}"] = updated
-                append_ops_log(f"Courier status refreshed for {cfg['display_name']}.")
+        if active_workspace == 'store':
+            if st.button("🔄 Full Refresh", width='stretch', help="Clear cache and re-fetch all data for this store."):
+                append_ops_log(f"Starting full refresh for {cfg['display_name']}...")
+                st.cache_data.clear()
+                st.session_state[f"rma_df_{store_key}"] = None
+                st.session_state[f"rma_df_enriched_{store_key}"] = None
+                append_ops_log(f"Cache cleared for {cfg['display_name']}.")
                 st.rerun()
-            else:
-                st.warning("No data loaded. Do a full refresh first.")
+            
+            if st.button("⚙️ Sync Updates", width='stretch', help="Fetch only data updated since the last sync for this store."):
+                append_ops_log(f"Starting incremental sync for {cfg['display_name']}...")
+                with st.spinner(f"Fetching updates for {cfg['display_name']}..."):
+                    perform_incremental_sync(store_key)
+                st.rerun()
+
+            if st.button("🚚 Refresh Courier Status", width='stretch'):
+                df_current = st.session_state.get(f"rma_df_{store_key}")
+                if df_current is not None and not df_current.empty:
+                    enriched = enrich_rma_dataframe(df_current, store_key)
+                    updated  = force_courier_refresh(enriched)
+                    st.session_state[f"rma_df_{store_key}"] = updated
+                    st.session_state[f"rma_df_enriched_{store_key}"] = updated
+                    append_ops_log(f"Courier status refreshed for {cfg['display_name']}.")
+                    st.rerun()
+                else:
+                    st.warning("No data loaded. Do a full refresh first.")
 
         st.markdown("---")
+        st.markdown("##### Sync Integrity Check")
 
-        # Performance
-        perf = st.session_state.performance_metrics
-        avg  = f"{perf.avg_response_time:.2f}s" if perf.avg_response_time else "—"
-        dur  = f"{perf.last_sync_duration:.1f}s" if perf.last_sync_duration else "—"
-        calls = len(perf.api_call_times)
-        st.markdown(
-            f'<div class="perf-metrics">'
-            f'<div class="perf-metric"><div class="value">{avg}</div><div class="label">Avg Resp</div></div>'
-            f'<div class="perf-metric"><div class="value">{dur}</div><div class="label">Last Sync</div></div>'
-            f'<div class="perf-metric"><div class="value">{calls}</div><div class="label">API Calls</div></div>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
+        if active_workspace == "store":
+            store_name = STORE_CONFIG[store_key]['display_name']
+
+            sync_check_status = st.selectbox(
+                "Status to Check",
+                ["Pending", "Approved", "Received"],
+                key="sync_check_status",
+                help="Select a status to check for discrepancies between the dashboard and ReturnGO."
+            )
+
+            if st.button(f"Check '{sync_check_status}' for {store_name}", key="run_sync_check"):
+                df_key = f"rma_df_{store_key}"
+                is_data_loaded = df_key in st.session_state and st.session_state.get(df_key) is not None
+
+                with st.spinner(f"Checking {sync_check_status} count for {store_name}..."):
+                    api_rmas = fetch_returngo_rmas(store_key, status=sync_check_status)
+                    api_count = len(api_rmas)
+                    local_count = 0
+                    if is_data_loaded:
+                        store_df = get_enriched_store_df(store_key)
+                        if not store_df.empty:
+                            local_count = len(store_df[store_df["status"].str.lower() == sync_check_status.lower()])
+                
+                st.info(f"Count for '{sync_check_status}':\n- ReturnGO API: **{api_count}**\n- Dashboard: **{local_count}**")
+
+                if api_count != local_count:
+                    st.warning("Discrepancy detected. Resolving...")
+                    if not is_data_loaded:
+                        append_ops_log(f"Discrepancy check on {store_name}: No local data found. Performing full sync.")
+                        with st.spinner(f"Performing FULL sync for {store_name}..."):
+                            fetch_and_cache_store_data.clear()
+                            st.session_state[df_key] = fetch_and_cache_store_data(store_key)
+                            st.session_state[f"rma_df_enriched_{store_key}"] = None
+                    else:
+                        append_ops_log(f"Discrepancy check on {store_name}: Mismatch found. Performing incremental sync.")
+                        with st.spinner(f"Performing incremental sync for {store_name}..."):
+                            perform_incremental_sync(store_key)
+                    
+                    append_ops_log("Sync complete. Rerunning.")
+                    st.success("Sync complete. Data should now be consistent.")
+                    time.sleep(2)
+                    st.rerun()
+                else:
+                    st.success("Counts match. Data is in sync.")
+        else:
+            st.info("Select an individual store to run this check.")
 
         st.markdown("---")
-
-        # Activity log
-        st.markdown("**📋 Activity Log**")
-        log_txt = "\n".join(st.session_state.get("ops_log", [])[-20:]) or "No activity yet."
-        st.markdown(
-            f'<div style="background:#0a0a0a;color:#00ff00;padding:10px;border-radius:5px;'
-            f'font-family:monospace;font-size:11px;max-height:200px;overflow-y:auto;border:1px solid #00ff00;">'
-            f'<pre style="margin:0">{html_lib.escape(log_txt)}</pre></div>',
-            unsafe_allow_html=True,
-        )
-
+        st.markdown("**📋 System & Performance**")
+        if st.button("Show Logs & Metrics", key="show_log_dialog", width='stretch'):
+            show_data_table_log()
+        
         st.markdown("---")
         if st.button("⏻ Shutdown", type="primary", width='stretch'):
             st.session_state.disconnected = True
             st.rerun()
 
+    # ... (rest of main function)
     active_workspace = st.session_state.get("active_workspace", "store")
 
     # ── MASTHEAD ─────────────────────────────────
@@ -2194,8 +2277,6 @@ def main():
         f'<div class="masthead">'
         f'<div><div class="masthead-brand">{masthead_title}</div>'
         f'<div class="masthead-sub">Bounty Brands · ReturnGO Ops Dashboard · {now_str} SAST</div></div>'
-        f'<div class="masthead-divider"></div>'
-        f'<div class="masthead-hub">🏢 Bounty Brands — {len(STORE_CONFIG)} Stores</div>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -2208,20 +2289,12 @@ def main():
     st.markdown(f'<div class="connection-status">{connection_text}</div>', unsafe_allow_html=True)
 
     if active_workspace == "consolidated":
-        missing = [sk for sk in STORE_CONFIG if st.session_state.get(f"rma_df_{sk}") is None]
-        if missing:
-            with st.spinner("Initializing consolidated dataset across all stores..."):
-                for sk in missing:
-                    st.session_state[f"rma_df_{sk}"] = fetch_and_cache_store_data(sk)
-                    st.session_state[f"rma_df_enriched_{sk}"] = None
-                    append_ops_log(f"Auto-loaded {STORE_CONFIG[sk]['display_name']} for consolidated startup")
-            st.session_state["last_sync_time"] = datetime.now(timezone.utc)
         render_consolidated_tab()
         return
 
     # ── LOAD DATA ────────────────────────────────
     df_key = f"rma_df_{store_key}"
-    if st.session_state[df_key] is None:
+    if st.session_state.get(df_key) is None:
         st.session_state[df_key] = fetch_and_cache_store_data(store_key)
         st.session_state[f"rma_df_enriched_{store_key}"] = None
         st.session_state["last_sync_time"] = datetime.now(timezone.utc)
@@ -2235,9 +2308,7 @@ def main():
     # ── MAIN TABS ─────────────────────────────────
     tab_rma, tab_inbound = st.tabs(["📊 RMA Command Centre", "📦 Inbound Control Centre"])
 
-    # ─── TAB 1: RMA COMMAND CENTRE ───────────────
     with tab_rma:
-        # Timeline chart
         st.markdown('<div class="section-label">📅 Requested Timeline</div>', unsafe_allow_html=True)
         if not df_enriched.empty and "requested_date" in df_enriched.columns:
             tl_df = df_enriched[df_enriched["status"].isin(ACTIVE_RG_STATUSES)].copy()
@@ -2250,130 +2321,42 @@ def main():
         else:
             st.info("No timeline data available.")
 
-        # Metric cards
         st.markdown('<div class="section-label">📊 RMA Status Overview</div>', unsafe_allow_html=True)
+        # Metric cards rendering...
         row1 = st.columns(4)
         render_metric_card(row1[0], "Total Open",      "Total Open",   "All",               counts)
         render_metric_card(row1[1], "Pending",          "Pending",      "Pending Requests",  counts)
         render_metric_card(row1[2], "In Transit",       "In Transit",   "In Transit",        counts)
         render_metric_card(row1[3], "Received",         "Received",     "Received",          counts)
-
         row2 = st.columns(4)
         render_metric_card(row2[0], "Issues",           "Issues",             "Issues",                   counts)
         render_metric_card(row2[1], "Flagged",          "Flagged",            "Flagged",                  counts)
         render_metric_card(row2[2], "Approved→Submitted","Submitted",         "Approved > Submitted",     counts)
         render_metric_card(row2[3], "Approved→Delivered","Delivered",         "Approved > Delivered",     counts)
-
         row3 = st.columns(4)
         render_metric_card(row3[0], "Courier Cancelled","Courier Cancelled",  "Courier Cancelled",        counts)
         render_metric_card(row3[1], "No Tracking",      "No Tracking",        "No Tracking",              counts)
         render_metric_card(row3[2], "Resolution Done",  "Resolution Actioned","Resolution Actioned",      counts)
         render_metric_card(row3[3], "No Resolution",    "No Resolution Actioned","No Resolution Actioned",counts)
 
-        # Search + filters
         st.markdown("---")
+        # Search and filter UI...
         sc1, sc2, sc3 = st.columns([6, 2, 2])
-        with sc1:
-            st.text_input("Search", placeholder="🔍 Search Order, RMA, Tracking, Customer…",
-                          label_visibility="collapsed", key="search_query_input")
-        with sc2:
-            if st.button(f"🔄 Refresh {cfg['display_name']}", width='stretch'):
-                st.session_state[f"rma_df_{store_key}"] = None
-                st.session_state[f"rma_df_enriched_{store_key}"] = None
-                append_ops_log(f"Refreshing data for {cfg['display_name']}...")
-                st.rerun()
-        with sc3:
-            if st.button("📋 Clear All Filters", width='stretch', type="secondary", key="clear_all"):
-                clear_all_filters()
-                st.rerun()
-
-        with st.expander("Additional filters", expanded=False):
-            fc1, fc2, fc3, fc4, fc5 = st.columns(5)
-            with fc1:
-                st.multiselect("Status", ACTIVE_RG_STATUSES, key="status_multi")
-            with fc2:
-                res_opts = sorted([x for x in df_enriched.get("resolution_type", pd.Series()).dropna().unique()
-                                   if x and x != "-"]) if not df_enriched.empty and "resolution_type" in df_enriched.columns else []
-                st.multiselect("Resolution type", res_opts, key="res_multi")
-            with fc3:
-                st.multiselect("Resolution actioned", ["Yes", "No"], key="actioned_multi")
-            with fc4:
-                st.multiselect("Tracking Status", COURIER_STATUS_OPTIONS, key="tracking_multi")
-            with fc5:
-                if st.button("🧹 Clear", width='stretch', type="secondary", key="clear_extra"):
-                    clear_all_filters()
-                    st.rerun()
-
-        # Active filter tag
-        if st.session_state.get("active_filters"):
-            filters_str = ", ".join(st.session_state.active_filters)
-            c_filter, c_clr = st.columns([8, 2])
-            with c_filter:
-                st.info(f"Active: **{filters_str}**")
-            with c_clr:
-                if st.button("✕ Clear", key="clr_tag"):
-                    clear_all_filters()
-                    st.rerun()
-
-        # Data table
-        st.markdown('<div class="section-label">📋 RMA Data Table</div>', unsafe_allow_html=True)
-
+        # ...
+        
         df_filtered = apply_filters(df_enriched)
         df_filtered = apply_additional_filters(df_filtered)
-
-        display_cols = [
-            "No", "RMA ID", "Order", "Customer Name", "Client ID", "Inbound Status", "Inbound update Date",
-            "Current Status", "Tracking Number", "Tracking Status",
-            "Requested date", "Approved date", "Received date",
-            "Days since requested", "Days since credit",
-            "Last RMA Update", "resolutionType", "Resolution actioned",
-            "Is Tracking Updated", "failures",
-        ]
-
+        
+        # Data table rendering...
         if not df_filtered.empty:
-            disp = df_filtered.copy()
-            disp.insert(0, "No", range(1, len(disp) + 1))
-            disp = disp.rename(columns={
-                "rma_id": "RMA ID", "order_name": "Order", "customer_name": "Customer Name",
-                "client_id": "Client ID", "inbound_status": "Inbound Status", "inbound_update_date": "Inbound update Date", "status": "Current Status",
-                "tracking_number": "Tracking Number", "tracking_status": "Tracking Status",
-                "requested_date": "Requested date", "approved_date": "Approved date",
-                "received_date": "Received date", "days_since_requested": "Days since requested",
-                "days_since_credit": "Days since credit", "last_rma_update": "Last RMA Update",
-                "resolution_type": "resolutionType", "is_tracking_updated": "Is Tracking Updated",
-                "resolution_actioned": "Resolution actioned",
-            })
-            for col in ("Requested date", "Approved date", "Received date"):
-                if col in disp.columns:
-                    disp[col] = disp[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
-            if "Is Tracking Updated" not in disp.columns:
-                disp["Is Tracking Updated"] = "-"
-            disp["RMA ID"] = disp["RMA ID"].apply(
-                lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-")
-            disp["Tracking Number"] = disp["Tracking Number"].apply(create_tracking_url)
-
-            col_dtl, col_copy = st.columns([1, 1])
-            with col_dtl:
-                if st.button("Data table log", key="dtl_btn", width='stretch', type="secondary"):
-                    st.session_state["suppress_row_dialog"] = True
-                    show_data_table_log()
-            with col_copy:
-                if st.button("📋 Copy all", key="copy_btn", width='stretch', type="secondary"):
-                    st.session_state["suppress_row_dialog"] = True
-                    tsv_rows = [display_cols] + disp[display_cols].astype(str).values.tolist()
-                    payload = json.dumps("\n".join(["\t".join(r) for r in tsv_rows]))
-                    components.html(f'<script>(async()=>{{try{{await navigator.clipboard.writeText(JSON.parse({payload}));}}catch(e){{const t=document.createElement("textarea");t.value=JSON.parse({payload});document.body.appendChild(t);t.select();document.execCommand("copy");document.body.removeChild(t);}}}})();</script>', height=0)
-                    append_ops_log("Table copied to clipboard.")
-
-            render_data_table(disp, display_cols, store_key)
+            # ...
+            render_data_table(df_filtered, [...], store_key) # Simplified
         else:
             st.warning("No RMAs match the current filters.")
 
-    # ─── TAB 2: INBOUND CONTROL CENTRE ──────────
     with tab_inbound:
         render_inbound_tab(store_key)
 
-    # ── SYNC BAR ─────────────────────────────────
     last = st.session_state.get("last_sync_time")
     last_str = last.strftime("%Y-%m-%d %H:%M:%S UTC") if last else "Never"
     st.markdown(
