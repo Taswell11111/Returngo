@@ -319,6 +319,19 @@ def check_for_flagged_comment(json_data: dict) -> bool:
     return any("flag" in str(c.get("htmlText", "")).lower() for c in (safe_get(json_data, "comments", []) or []))
 
 
+def hex_to_rgb_str(hex_color: str) -> str:
+    """Converts a hex color string like #RRGGBB to an 'R,G,B' string."""
+    if not hex_color or not hex_color.startswith("#"):
+        return "0,0,0"
+    hex_color = hex_color.lstrip("#")
+    if len(hex_color) != 6:
+        return "0,0,0"
+    try:
+        return ",".join(str(int(hex_color[i:i + 2], 16)) for i in (0, 2, 4))
+    except ValueError:
+        return "0,0,0"
+
+
 # ─────────────────────────────────────────────
 # ③ RATE LIMITER
 # ─────────────────────────────────────────────
@@ -1172,6 +1185,7 @@ def show_ops_log():
 # ⑭ CSS INJECTION
 # ─────────────────────────────────────────────
 def inject_css(accent: str, accent_dark: str):
+    rgb_accent = hex_to_rgb_str(accent)
     st.markdown(f"""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600&display=swap');
@@ -1261,10 +1275,10 @@ html, body, [class*="css"] {{
     position: absolute; top: 0; left: 0; right: 0; height: 2px;
     background: var(--border2);
 }}
-.metric-card:hover {{ border-color: var(--accent); background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.08); }}
+.metric-card:hover {{ border-color: var(--accent); background: rgba({rgb_accent},0.08); }}
 .metric-card.selected {{
     border-color: var(--accent);
-    background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.12);
+    background: rgba({rgb_accent},0.12);
 }}
 .metric-card.selected::before {{ background: var(--accent); }}
 .metric-card .count {{
@@ -1351,7 +1365,7 @@ html, body, [class*="css"] {{
 }}
 .stButton button:hover {{
     border-color: var(--accent) !important;
-    background: rgba({",".join(str(int(accent.lstrip("#")[i:i+2], 16)) for i in (0,2,4))},0.1) !important;
+    background: rgba({rgb_accent},0.1) !important;
 }}
 button[kind="primary"] {{
     background: var(--accent) !important;
@@ -1900,6 +1914,9 @@ def render_consolidated_tab():
     ]
 
     st.markdown('<div class="section-label">📦 Consolidated Status Blocks</div>', unsafe_allow_html=True)
+    if "consolidated_table_scope" not in st.session_state:
+        st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
+
     for row_start in range(0, len(status_views), 4):
         row_statuses = status_views[row_start:row_start + 4]
         row_cols = st.columns(4)
@@ -1921,6 +1938,22 @@ def render_consolidated_tab():
 
     st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
     disp = df_all.copy()
+
+    active_scope = st.session_state.get("consolidated_table_scope", {"status": None, "store": None})
+    scoped_status = active_scope.get("status")
+    scoped_store = active_scope.get("store")
+    if scoped_status and scoped_store:
+        status_view_map = {name: mask for name, mask in status_views}
+        mask_fn = status_view_map.get(scoped_status)
+        if mask_fn is not None:
+            disp = disp[mask_fn(disp) & (disp["Store"] == scoped_store)].copy()
+            top_col, _, _ = st.columns([4, 1, 1])
+            with top_col:
+                st.info(f"Filtered view: **{scoped_status}** · **{scoped_store}**")
+            if st.button("Clear consolidated filter", key="clear_consolidated_scope"):
+                st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
+                st.rerun()
+
     disp.insert(0, "No", range(1, len(disp) + 1))
     disp = disp.rename(columns={
         "rma_id": "RMA ID", "order_name": "Order", "customer_name": "Customer Name",
