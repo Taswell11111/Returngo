@@ -77,8 +77,6 @@ def api_url(path: str) -> str:
     return f"{RG_BASE}{path}"
 
 
-RMA_COMMENT_PATH = "/rma/{rma_id}/comment"
-
 # ─────────────────────────────────────────────
 # ① STORE CONFIGURATION
 # ─────────────────────────────────────────────
@@ -438,8 +436,14 @@ def fetch_returngo_rmas(store_key: str, status: Optional[str] = None, since_dt: 
                 break
             page += 1
 
+        except requests.exceptions.RequestException as e:
+            logger.error(f"[ReturnGO] Network error for {store_key} on page {page}: {e}")
+            break
+        except json.JSONDecodeError as e:
+            logger.error(f"[ReturnGO] Failed to decode JSON for {store_key} on page {page}: {e}")
+            break
         except Exception as e:
-            logger.error(f"[ReturnGO] {store_key} page {page}: {e}")
+            logger.error(f"[ReturnGO] Unexpected error for {store_key} on page {page}: {e}")
             break
 
     logger.info(f"[ReturnGO] {store_key}: fetched {len(all_rmas)} RMAs.")
@@ -456,8 +460,14 @@ def get_rma_by_id(store_key: str, rma_id: str) -> Optional[dict]:
         update_rate_limit_info(resp.headers)
         resp.raise_for_status()
         return resp.json()
+    except requests.exceptions.RequestException as e:
+        logger.error(f"[ReturnGO] Network error getting RMA {rma_id} for {store_key}: {e}")
+        return None
+    except json.JSONDecodeError as e:
+        logger.error(f"[ReturnGO] Failed to decode JSON for RMA {rma_id} for {store_key}: {e}")
+        return None
     except Exception as e:
-        logger.error(f"[ReturnGO] get_rma_by_id {rma_id} {store_key}: {e}")
+        logger.error(f"[ReturnGO] Unexpected error getting RMA {rma_id} for {store_key}: {e}")
         return None
 
 
@@ -476,8 +486,11 @@ def post_rma_comment(store_key: str, rma_id: str, comment_text: str) -> bool:
         update_rate_limit_info(resp.headers)
         resp.raise_for_status()
         return True
+    except requests.exceptions.RequestException as e:
+        logger.error(f"[ReturnGO] Network error posting comment to RMA {rma_id}: {e}")
+        return False
     except Exception as e:
-        logger.error(f"[ReturnGO] post_comment {rma_id}: {e}")
+        logger.error(f"[ReturnGO] Unexpected error posting comment to RMA {rma_id}: {e}")
         return False
 
 
@@ -1461,7 +1474,7 @@ body:has(div[data-testid="stSpinner"])::before {{
     z-index: 999;
     pointer-events: none;
 }}
-z
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -2059,8 +2072,11 @@ def render_consolidated_tab():
     )
 
     # Action panel for selected row
-    if selection.selection.rows:
-        selected_row_index = selection.selection.rows[0]
+    sel_dict = selection.get("selection", {})
+    sel_rows = sel_dict.get("rows", [])
+
+    if sel_rows:
+        selected_row_index = sel_rows[0]
         selected_rma_row = disp.iloc[selected_row_index]
         rma_id = str(selected_rma_row["RMA ID"])
         store_name = selected_rma_row["Store"]
