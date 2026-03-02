@@ -2365,8 +2365,45 @@ def main():
         
         # Data table rendering...
         if not df_filtered.empty:
-            # ...
-            render_data_table(df_filtered, [...], store_key) # Simplified
+            display_df = df_filtered.copy()
+            display_df.insert(0, "No", range(1, len(display_df) + 1))
+            display_df = display_df.rename(columns={
+                "rma_id": "RMA ID",
+                "order_name": "Order",
+                "customer_name": "Customer Name",
+                "client_id": "Client ID",
+                "inbound_status": "Inbound Status",
+                "inbound_update_date": "Inbound update Date",
+                "status": "Current Status",
+                "tracking_number": "Tracking Number",
+                "tracking_status": "Tracking Status",
+                "requested_date": "Requested date",
+                "approved_date": "Approved date",
+                "received_date": "Received date",
+                "days_since_requested": "Days since requested",
+                "days_since_credit": "Days since credit",
+                "last_rma_update": "Last RMA Update",
+                "resolution_type": "resolutionType",
+                "is_tracking_updated": "Is Tracking Updated",
+                "resolution_actioned": "Resolution actioned",
+            })
+
+            for col in ("Requested date", "Approved date", "Received date"):
+                if col in display_df.columns:
+                    display_df[col] = display_df[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
+
+            display_cols = [
+                "No", "RMA ID", "Order", "Customer Name", "Client ID", "Inbound Status", "Inbound update Date",
+                "Current Status", "Tracking Number", "Tracking Status", "Requested date", "Approved date", "Received date",
+                "Days since requested", "Days since credit", "Last RMA Update", "resolutionType", "Resolution actioned",
+                "Is Tracking Updated", "failures",
+            ]
+
+            for c in display_cols:
+                if c not in display_df.columns:
+                    display_df[c] = "-"
+
+            render_data_table(display_df, display_cols, store_key)
         else:
             st.warning("No RMAs match the current filters.")
 
