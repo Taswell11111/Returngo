@@ -2783,7 +2783,7 @@ def main():
     
     metric_cols2 = st.columns(4)
 
-    render_metric_card(metric_cols2[0], "Ready to close: Refund to credit", "Ready to close", "Ready to close: Refund to credit", "Refund-to-credit RMAs actioned 30+ days ago (neon blue rows).", card_accent="#60a5fa", count_color="#bfdbfe")
+    render_metric_card(metric_cols2[0], "Ready to close: Refund to credit", "Ready to close: Refund to credit", "Ready to close: Refund to credit", "Refund-to-credit RMAs actioned 30+ days ago (neon blue rows).", card_accent="#60a5fa", count_color="#bfdbfe")
     render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.", card_accent="#e879f9", count_color="#f5d0fe")
     render_metric_card(metric_cols2[2], "RG APPROVED > SUBMITTED TO COURIER", "Submitted", "RG APPROVED > SUBMITTED TO COURIER", "Approved RMAs with 'Submitted to Courier' status.", card_accent="#38bdf8", count_color="#bae6fd")
     render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.", card_accent="#22c55e", count_color="#bbf7d0")
