@@ -1674,11 +1674,15 @@ def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
         (df["status"].str.lower() == "received") & (df["resolution_actioned"].str.lower() != "yes")
     ])
 
-    # Issues
-    counts_dict["Issues"] = counts_dict["No Tracking"] + counts_dict["Courier Cancelled"] + counts_dict.get("Flagged", 0)
-
     # Flagged
     counts_dict["Flagged"] = int(df["is_flagged"].sum())
+
+    # Ready to close (neon blue rows)
+    counts_dict["Ready to close: Refund to credit"] = len(df[
+        (df["resolution_type"].astype(str).str.contains("RefundToStoreCredit", na=False))
+        & (df["resolution_actioned"].astype(str).str.lower() == "yes")
+        & (pd.to_numeric(df["days_since_credit"], errors="coerce") >= 30)
+    ])
 
     return counts_dict
 
@@ -1847,10 +1851,10 @@ def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
         "Resolution Actioned": lambda d: d["resolution_actioned"].str.lower() == "yes",
         "No Resolution Actioned": lambda d: (d["status"].str.lower() == "received") & (d["resolution_actioned"].str.lower() != "yes"),
         "In Transit": lambda d: d["tracking_status"].str.lower().str.contains("routing delivery|out for delivery", na=False),
-        "Issues": lambda d: (
-            ((d["status"].str.lower().isin(["approved", "received"])) & ((d["tracking_number"] == "") | (d["tracking_number"] == "-"))) |
-            (d["tracking_status"].str.lower().str.contains("courier cancelled", na=False)) |
-            (d["is_flagged"])
+        "Ready to close: Refund to credit": lambda d: (
+            d["resolution_type"].astype(str).str.contains("RefundToStoreCredit", na=False)
+            & (d["resolution_actioned"].astype(str).str.lower() == "yes")
+            & (pd.to_numeric(d["days_since_credit"], errors="coerce") >= 30)
         ),
         "Flagged": lambda d: d["is_flagged"],
     }
@@ -2779,7 +2783,7 @@ def main():
     
     metric_cols2 = st.columns(4)
 
-    render_metric_card(metric_cols2[0], "Issues", "Issues", "Issues", "Filters for RMAs with identified issues (e.g., No Tracking, Flagged).", card_accent="#fb7185", count_color="#fecdd3")
+    render_metric_card(metric_cols2[0], "Ready to close: Refund to credit", "Ready to close", "Ready to close: Refund to credit", "Refund-to-credit RMAs actioned 30+ days ago (neon blue rows).", card_accent="#60a5fa", count_color="#bfdbfe")
     render_metric_card(metric_cols2[1], "Flagged", "Flagged", "Flagged", "Filters for RMAs with a 'flag' comment.", card_accent="#e879f9", count_color="#f5d0fe")
     render_metric_card(metric_cols2[2], "RG APPROVED > SUBMITTED TO COURIER", "Submitted", "RG APPROVED > SUBMITTED TO COURIER", "Approved RMAs with 'Submitted to Courier' status.", card_accent="#38bdf8", count_color="#bae6fd")
     render_metric_card(metric_cols2[3], "Approved > Delivered", "Delivered", "Approved > Delivered", "Approved RMAs that have been delivered.", card_accent="#22c55e", count_color="#bbf7d0")
@@ -2856,15 +2860,15 @@ def main():
         "RMA ID",
         "Order",
         "Customer Name",
-        "Client ID",
-        "Inbound Status",
-        "Inbound update Date",
         "RMA Status",
-        "Tracking Number",
-        "Tracking Status",
         "Requested date",
         "Approved date",
         "Received date",
+        "Client ID",
+        "Inbound Status",
+        "Inbound update Date",
+        "Tracking Number",
+        "Tracking Status",
         "Days since requested", # This will be an integer
         "Last RMA Update",
         "resolutionType",
@@ -2900,6 +2904,12 @@ def main():
             "resolution_actioned": "Resolution actioned",
         })
         
+        # Ensure day counters are whole numbers and sort ascending (0 days at top)
+        display_df["Days since requested"] = pd.to_numeric(display_df.get("Days since requested"), errors="coerce").round().astype("Int64")
+        display_df["Days since credit"] = pd.to_numeric(display_df.get("Days since credit"), errors="coerce").round().astype("Int64")
+        display_df = display_df.sort_values(by=["Days since requested", "No"], ascending=[True, True], na_position="last").reset_index(drop=True)
+        display_df["No"] = range(1, len(display_df) + 1)
+
         # Format dates
         for col in ["Requested date", "Approved date", "Received date"]:
             if col in display_df.columns:
@@ -2977,20 +2987,34 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     }
 
     if st.session_state.get("table_autosize"):
-        column_config = {}
+        column_config = dict(base_column_config)
         for key in display_cols:
             width = _autosize_width(key, table_df)
-            if key in link_column_configs:
+            if key == "RMA ID":
+                column_config[key] = st.column_config.LinkColumn("RMA ID", display_text=r"rmaid=([^&]*)", width=width)
+            elif key == "Tracking Number":
                 column_config[key] = st.column_config.LinkColumn(
-                    key,
-                    display_text=link_column_configs[key]["display_text"],
+                    "Tracking Number",
+                    display_text=r"(OPT-[^↻\s]*)",
+                    help="Click to track on The Courier Guy portal. ↻ indicates tracking was updated",
+                    width=width,
+                )
+            elif key == "Days since requested":
+                column_config[key] = st.column_config.NumberColumn(
+                    "Days since requested",
+                    help="Number of days since the RMA was requested.",
+                    format="%d",
+                    width=width,
+                )
+            elif key == "Days since credit":
+                column_config[key] = st.column_config.NumberColumn(
+                    "Days since credit",
+                    help="Number of days since credit/refund was issued.",
+                    format="%d",
                     width=width,
                 )
             else:
-                column_config[key] = st.column_config.TextColumn(
-                    key,
-                    width=width,
-                )
+                column_config[key] = st.column_config.TextColumn(key, width=width)
     else:
         column_config = base_column_config
 
@@ -3122,7 +3146,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     - **Green:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` < 30.
     - **Neon Blue:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` >= 30.
     - **Orange on 'Is Tracking Updated':** "OPT" is found in the timeline comments.
-    - **Yellow:** Failures containing "NO_RESOLUTION".
+    - **Yellow:** `NO_RESOLUTION`.
     - **Red:** Failures containing "COURIER_CANCELLED" or `Tracking Status` is 'No tracking number'.
     """)
 
