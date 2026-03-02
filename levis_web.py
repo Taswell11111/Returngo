@@ -3111,7 +3111,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
 
         # Orange highlight for Pending rows
         pending_mask = df['RMA Status'].astype(str).str.lower() == 'pending'
-        style_df.loc[pending_mask, :] = 'background-color: rgba(255, 239, 213, 0.95);'
+        style_df.loc[pending_mask, :] = 'background-color: rgba(255, 224, 178, 0.8);'
 
         # Orange highlight for 'Is Tracking updated' column when "OPT" is in timeline comments
         orange_mask = df['Last RMA Update'].str.contains("OPT", na=False)
@@ -3148,10 +3148,6 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     - **Orange on 'Is Tracking Updated':** "OPT" is found in the timeline comments.
     - **Yellow:** `NO_RESOLUTION`.
     - **Red:** Failures containing "COURIER_CANCELLED" or `Tracking Status` is 'No tracking number'.
-
-    **Notable Points:**
-    - Remember to update the tracking number if a new/manual collection is created.
-    - Clicking the checkbox on a row reveals the **Update RMA** section, where you can update the RMA status when changes are made.
     """)
 
     # The dataframe passed to st.dataframe should have the columns we want to show
