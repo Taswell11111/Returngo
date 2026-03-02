@@ -2687,8 +2687,12 @@ def main():
     st.markdown("### ✅ Resolved RMAs (7 days)")
     if not df_enriched.empty and "status" in df_enriched.columns and "last_status_update" in df_enriched.columns:
         resolved_df = df_enriched[df_enriched["status"].astype(str).str.lower() == "done"].copy()
-        resolved_df["_resolved_date"] = pd.to_datetime(resolved_df["last_status_update"], errors="coerce")
-        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        resolved_df["_resolved_date"] = pd.to_datetime(
+            resolved_df["last_status_update"],
+            errors="coerce",
+            utc=True,
+        )
+        cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=7)
         resolved_df = resolved_df[resolved_df["_resolved_date"] >= cutoff]
 
         if not resolved_df.empty:
