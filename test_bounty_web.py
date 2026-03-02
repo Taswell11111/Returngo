@@ -2016,7 +2016,36 @@ def render_consolidated_tab():
                 with st.expander(f"Per store breakdown — {status_name}", expanded=True):
                     breakdown_df = by_store.reset_index()
                     breakdown_df.columns = ["Store", "RMA Count"]
-                    st.dataframe(breakdown_df, width='stretch', hide_index=True)
+                    
+                    clickable_df = breakdown_df[breakdown_df["RMA Count"] > 0].reset_index(drop=True)
+
+                    if not clickable_df.empty:
+                        selection = st.dataframe(
+                            clickable_df,
+                            width='stretch',
+                            hide_index=True,
+                            on_select="rerun",
+                            selection_mode="single-row",
+                            key=f"breakdown_table_{status_name}"
+                        )
+
+                        if isinstance(selection, dict) and selection.get("selection", {}).get("rows"):
+                            selected_row_index = selection["selection"]["rows"][0]
+                            selected_store = clickable_df.iloc[selected_row_index]["Store"]
+                            
+                            # Toggle filter
+                            current_scope = st.session_state["consolidated_table_scope"]
+                            if current_scope.get("status") == status_name and current_scope.get("store") == selected_store:
+                                st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
+                            else:
+                                st.session_state["consolidated_table_scope"] = {
+                                    "status": status_name,
+                                    "store": selected_store
+                                }
+                            st.rerun()
+                    else:
+                        # Display non-clickable version if no items with that status
+                        st.dataframe(breakdown_df, width='stretch', hide_index=True)
 
     st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
     disp = df_all.copy()
