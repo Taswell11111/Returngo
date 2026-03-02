@@ -3,22 +3,21 @@ import streamlit.components.v1 as components
 import requests
 import json
 import pandas as pd
+import altair as alt
 import time
 import re
 import logging
-import os
 import threading
 import html
 import base64
 from packaging import version
-from datetime import datetime, timedelta, timezone, date
+from datetime import datetime, timedelta, timezone
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import concurrent.futures
-from typing import Optional, Tuple, Dict, Callable, Set, Union, Any, Mapping, List, Literal
-from returngo_api import api_url, RMA_COMMENT_PATH
-from dataclasses import dataclass, asdict, field
-from enum import Enum
+from typing import Optional, Tuple, Dict, Set, Union, Any, Mapping, List, Literal
+from returngo_api import api_url
+from app_classes import UserSettings, PerformanceMetrics
 import pickle
 from pathlib import Path
 
@@ -39,11 +38,6 @@ class NoScriptRunContextWarningFilter(logging.Filter):
 
 script_run_context_logger = logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context")
 script_run_context_logger.addFilter(NoScriptRunContextWarningFilter())
-
-# ==========================================
-# NEW: Data classes for enhanced features
-# ==========================================
-from app_classes import UserSettings, PerformanceMetrics, Theme
 
 # ==========================================
 # 1a. CONFIGURATION
@@ -189,6 +183,16 @@ def format_date(dt: Optional[datetime], fmt: str = "%Y-%m-%d %H:%M") -> str:
     if not dt:
         return "-"
     return dt.strftime(fmt)
+
+
+def format_recent_sync_detail() -> str:
+    """Builds a user-facing summary of recent sync/update activity."""
+    recent_fetch = st.session_state.get("last_sync_time")
+    recent_rma_update = st.session_state.get("last_rma_update_time")
+
+    fetch_str = format_date(recent_fetch, "%Y-%m-%d %H:%M:%S") if recent_fetch else "Never"
+    rma_update_str = format_date(recent_rma_update, "%Y-%m-%d %H:%M:%S") if recent_rma_update else "Never"
+    return f"Recent Sync: Fetch {fetch_str} | RMA Update {rma_update_str}"
 
 
 def safe_get(data: Any, path: str, default=None) -> Any:
@@ -1047,6 +1051,53 @@ def fetch_rma_detail(rma_id: str, force: bool = False) -> Optional[dict]:
     return get_rma_by_id(str(MY_API_KEY), STORE_URL, rma_id)
 
 
+def update_single_rma(rma_id: str) -> bool:
+    """Fetch latest detail for a single RMA and update the in-memory dataframe."""
+    if not rma_id:
+        return False
+
+    latest_detail = fetch_rma_detail(rma_id, force=True)
+    if not latest_detail:
+        append_ops_log(f"Failed to fetch latest data for RMA {rma_id}.")
+        return False
+
+    existing_df = st.session_state.get("rma_df")
+    if existing_df is None or existing_df.empty:
+        append_ops_log(f"Cannot update RMA {rma_id}: no base data loaded.")
+        return False
+
+    existing_rows = existing_df[existing_df["rma_id"].astype(str) == str(rma_id)]
+    if existing_rows.empty:
+        append_ops_log(f"RMA {rma_id} was not found in the current table.")
+        return False
+
+    base_row = existing_rows.iloc[0].to_dict()
+    status = safe_get(latest_detail, "rmaSummary.status") or latest_detail.get("status") or base_row.get("status", "")
+
+    updated_row = {
+        **base_row,
+        "rma_id": rma_id,
+        "store_url": safe_get(latest_detail, "rmaSummary.storeUrl") or latest_detail.get("storeUrl") or base_row.get("store_url"),
+        "status": status,
+        "created_at": safe_parse_date_iso(latest_detail.get("createdAt")) or base_row.get("created_at"),
+        "json_data": latest_detail,
+        "courier_status": base_row.get("courier_status"),
+    }
+
+    if str(status).lower() in {"done", "closed", "resolved"}:
+        st.session_state.rma_df = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)].copy()
+        append_ops_log(f"RMA {rma_id} moved out of open table after status '{status}'.")
+    else:
+        remaining_df = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)]
+        merged_df = pd.concat([remaining_df, pd.DataFrame([updated_row])], ignore_index=True)
+        st.session_state.rma_df = merged_df
+        append_ops_log(f"RMA {rma_id} refreshed.")
+
+    st.session_state.last_rma_update_time = datetime.now(timezone.utc)
+    update_sync_status("Idle", format_recent_sync_detail(), is_busy=False, log_activity=False)
+    return True
+
+
 def delete_rmas(rma_ids: Set[str]):
     """No-op compatibility hook for legacy sync cleanup behavior."""
     _ = rma_ids
@@ -1174,8 +1225,6 @@ def fetch_and_cache_data() -> pd.DataFrame:
             # Fallback to summary data if detail fetch fails
             rma_detail = rma_summary
 
-        # Get tracking number
-        tracking_number = safe_get(rma_detail, "shipments.0.trackingNumber")
         status = safe_get(rma_detail, "rmaSummary.status") or rma_detail.get("status", "")
         
         # Get courier status for Approved or Received RMAs with tracking
@@ -1375,6 +1424,9 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     df["requested_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_CREATED"))
     df["approved_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_APPROVED"))
     df["received_date"] = df["json_data"].apply(get_received_date_from_events_or_comments)
+    df["last_status_update"] = df["json_data"].apply(
+        lambda x: safe_parse_date_iso(safe_get(x, "rmaSummary.updatedAt") or x.get("updatedAt"))
+    )
     
     # Add credit date and days since credit
     df["credit_date"] = df["json_data"].apply(get_credit_date)
@@ -2380,11 +2432,13 @@ def main():
     if "sync_status" not in st.session_state:
         st.session_state.sync_status = {
             "sync_phase": "Idle",
-            "sync_detail": "Waiting for sync",
+            "sync_detail": format_recent_sync_detail(),
             "is_busy": False,
         }
     if "is_busy" not in st.session_state:
         st.session_state.is_busy = False
+    if "last_rma_update_time" not in st.session_state:
+        st.session_state.last_rma_update_time = None
 
     # Top header with blue-red gradient and sparkles
     st.markdown(
@@ -2396,17 +2450,14 @@ def main():
         unsafe_allow_html=True
     )
     
+    page_access_time = datetime.now()
+    st.session_state["last_page_access_time"] = page_access_time
+
     # Connection status bar
-    last_sync_time = st.session_state.get("last_sync_time")
-    sync_time_display = (
-        last_sync_time.strftime("%Y-%m-%d %H:%M:%S UTC")
-        if last_sync_time
-        else "N/A"
-    )
     st.markdown(
         f"""
         <div class="connection-status">
-            🟢 Connected to store: <strong>{STORE_URL}</strong>
+            🟢 Connected to store: <strong>{STORE_URL}</strong> | Accessed: <strong>{format_date(page_access_time, "%Y-%m-%d %H:%M:%S")}</strong>
         </div>
         """,
         unsafe_allow_html=True
@@ -2486,7 +2537,7 @@ def main():
                 st.success("Cache cleared! Data will refresh.")
             finally:
                 st.session_state.is_busy = False
-                update_sync_status("Idle", "Waiting for sync", is_busy=False)
+                update_sync_status("Idle", format_recent_sync_detail(), is_busy=False)
             st.rerun()
 
         if st.button("Sync Pending", width='stretch', help="Fetches the latest data for RMAs currently in 'Pending' status.", key="btn_sync_pending", disabled=is_busy):
@@ -2497,7 +2548,7 @@ def main():
                     st.cache_data.clear()
             finally:
                 st.session_state.is_busy = False
-                update_sync_status("Idle", "Waiting for sync", is_busy=False)
+                update_sync_status("Idle", format_recent_sync_detail(), is_busy=False)
             st.rerun()
         
         if st.button("Sync Updates", width='stretch', help="Fetches only the RMAs that have been updated since the last sync.", key="btn_sync_updates", disabled=is_busy):
@@ -2509,7 +2560,7 @@ def main():
                     st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
             finally:
                 st.session_state.is_busy = False
-                update_sync_status("Idle", "Waiting for sync", is_busy=False)
+                update_sync_status("Idle", format_recent_sync_detail(), is_busy=False)
             st.rerun()
 
         if st.button("🚚 Fetch latest courier status", width='stretch', help="Forces a re-scrape of courier tracking statuses for all 'Approved' and 'Received' RMAs.", disabled=is_busy):
@@ -2524,7 +2575,7 @@ def main():
                     append_ops_log("Courier status refresh complete.")
                 finally:
                     st.session_state.is_busy = False
-                    update_sync_status("Idle", "Waiting for sync", is_busy=False)
+                    update_sync_status("Idle", format_recent_sync_detail(), is_busy=False)
                 st.rerun()
             else:
                 st.warning("No data loaded to refresh. Please do a full refresh first.")
@@ -2589,7 +2640,7 @@ def main():
             st.session_state.rma_df = fetch_and_cache_data()
         finally:
             st.session_state.is_busy = False
-            update_sync_status("Idle", "Waiting for sync", is_busy=False)
+            update_sync_status("Idle", format_recent_sync_detail(), is_busy=False)
     
     df_raw = st.session_state.rma_df
 
@@ -2600,25 +2651,61 @@ def main():
     # REQUESTED TIMELINE GRAPH
     st.markdown("---")
     st.markdown("### 📅 Requested Timeline")
-    
+
     # Filter for active statuses (Total Open RMAs)
     if not df_enriched.empty and "requested_date" in df_enriched.columns and "status" in df_enriched.columns:
         timeline_df = df_enriched[df_enriched["status"].isin(ACTIVE_STATUSES)].copy()
         timeline_df["_req_date_parsed"] = pd.to_datetime(timeline_df["requested_date"], errors="coerce")
         timeline_df = timeline_df.dropna(subset=["_req_date_parsed"])
-        
+
         if not timeline_df.empty:
             date_counts = (timeline_df.groupby(timeline_df["_req_date_parsed"].dt.date) # type: ignore
                            .size()
                            .reset_index(name="Count"))
             date_counts.columns = ["Date", "Count"]
-            
+
             if not date_counts.empty:
-                st.line_chart(date_counts.set_index("Date"), height=300)
+                chart_data = date_counts.copy()
+                line = alt.Chart(chart_data).mark_line(color="#FFFFFF", strokeWidth=3).encode(
+                    x=alt.X("Date:T", title="Date"),
+                    y=alt.Y("Count:Q", title="Count"),
+                )
+                glow = alt.Chart(chart_data).mark_point(color="#FFFFFF", size=260, opacity=0.2).encode(
+                    x="Date:T",
+                    y="Count:Q",
+                )
+                points = alt.Chart(chart_data).mark_point(color="#FFFFFF", size=85).encode(
+                    x="Date:T",
+                    y="Count:Q",
+                )
+                st.altair_chart((line + glow + points).properties(height=300), use_container_width=True)
         else:
             st.info("No valid requested dates found for charting.")
     else:
         st.info("No data available for Requested Timeline")
+
+    st.markdown("### ✅ Resolved RMAs (7 days)")
+    if not df_enriched.empty and "status" in df_enriched.columns and "last_status_update" in df_enriched.columns:
+        resolved_df = df_enriched[df_enriched["status"].astype(str).str.lower() == "done"].copy()
+        resolved_df["_resolved_date"] = pd.to_datetime(resolved_df["last_status_update"], errors="coerce")
+        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        resolved_df = resolved_df[resolved_df["_resolved_date"] >= cutoff]
+
+        if not resolved_df.empty:
+            resolved_counts = (resolved_df.groupby(resolved_df["_resolved_date"].dt.date) # type: ignore
+                               .size()
+                               .reset_index(name="Done Count"))
+            resolved_counts.columns = ["Date", "Done Count"]
+            resolved_chart = alt.Chart(resolved_counts).mark_bar(color="#22c55e").encode(
+                x=alt.X("Date:T", title="Date"),
+                y=alt.Y("Done Count:Q", title="Done Count"),
+                tooltip=["Date:T", "Done Count:Q"],
+            ).properties(height=280)
+            st.altair_chart(resolved_chart, use_container_width=True)
+        else:
+            st.info("No RMAs with Done status in the last 7 days.")
+    else:
+        st.info("No data available for Resolved RMAs chart.")
 
     # RMA Command Center
     st.markdown("---")
@@ -2946,6 +3033,10 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
                     (df['Days since credit'] >= 30)
         style_df.loc[blue_mask, :] = 'background-color: rgba(96, 165, 250, 0.4);' # blue with opacity
 
+        # Orange highlight for Pending rows
+        pending_mask = df['RMA Status'].astype(str).str.lower() == 'pending'
+        style_df.loc[pending_mask, :] = 'background-color: rgba(251, 146, 60, 0.22);'
+
         # Orange highlight for 'Is Tracking updated' column when "OPT" is in timeline comments
         orange_mask = df['Last RMA Update'].str.contains("OPT", na=False)
         style_df.loc[orange_mask, 'Is Tracking Updated'] = 'background-color: rgba(251, 146, 60, 0.5);'
@@ -2975,11 +3066,19 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     # Display highlighting logic
     st.markdown("""
     **Row Highlighting Logic:**
+    - **Light Orange row:** `RMA Status` = `Pending`.
     - **Green:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` < 30.
     - **Neon Blue:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` >= 30.
     - **Orange on 'Is Tracking Updated':** "OPT" is found in the timeline comments.
     - **Yellow:** Failures containing "NO_RESOLUTION".
     - **Red:** Failures containing "COURIER_CANCELLED" or `Tracking Status` is 'No tracking number'.
+
+    **Legend:**
+    - Pending rows are highlighted in orange.
+    - Refund to store credit (recent actioned) rows are green.
+    - Refund to store credit (aged actioned) rows are neon blue.
+    - No-resolution failures are yellow.
+    - Courier cancelled/no tracking failures are red.
     """)
 
     # The dataframe passed to st.dataframe should have the columns we want to show
@@ -2990,17 +3089,33 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         hide_index=True,
         column_config=column_config,
         on_select="rerun",
-        selection_mode="single-row",
+        selection_mode="multi-row",
         column_order=display_cols, # Ensure correct column order
         key="rma_table",
     )
 
     sel_rows = sel_event.get("selection", {}).get("rows", []) if isinstance(sel_event, dict) else []
     if sel_rows:
-        if not st.session_state.pop("suppress_row_dialog", False):
-            idx = int(sel_rows[0])
-            show_rma_actions_dialog(display_df.iloc[idx])
+        selected_indices = [int(i) for i in sel_rows]
+        selected_rows = display_df.iloc[selected_indices]
+        selected_rma_ids = [str(val).split("rmaid=")[-1] for val in selected_rows["RMA ID"].tolist()]
 
+        st.markdown("---")
+        st.markdown(f"**Selected RMAs ({len(selected_rma_ids)}):** {', '.join(selected_rma_ids)}")
+
+        if st.button("🔄 Fetch update for selected RMA(s)", key="btn_fetch_selected_rmas", use_container_width=True):
+            success_count = 0
+            with st.spinner("Fetching latest data for selected RMAs..."):
+                for rma_id in selected_rma_ids:
+                    if update_single_rma(rma_id):
+                        success_count += 1
+            if success_count:
+                st.success(f"Updated {success_count}/{len(selected_rma_ids)} RMA(s).")
+                st.rerun()
+            st.error("No selected RMAs were updated.")
+
+        if len(selected_indices) == 1 and not st.session_state.pop("suppress_row_dialog", False):
+            show_rma_actions_dialog(display_df.iloc[selected_indices[0]])
 
     try:
         remaining = RATE_LIMIT_INFO.get("remaining")
