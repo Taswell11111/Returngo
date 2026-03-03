@@ -1937,6 +1937,7 @@ def render_consolidated_tab():
                 all_frames.append(df)
         status.update(label="All stores analyzed!", state="complete")
 
+    all_frames = [df for df in all_frames if not df.empty]
     if not all_frames:
         st.info("No consolidated data loaded yet. Click **Load / Refresh All Stores**.")
         return
