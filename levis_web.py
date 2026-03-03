@@ -14,6 +14,7 @@ from packaging import version
 from datetime import datetime, timedelta, timezone
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from urllib.parse import parse_qs, unquote, urlparse
 import concurrent.futures
 from typing import Optional, Tuple, Dict, Set, Union, Any, Mapping, List, Literal
 from returngo_api import api_url
@@ -651,17 +652,78 @@ def post_rma_comment(api_key: str, store_url: str, rma_id: str, comment_text: st
         logger.error(f"Failed to post comment to RMA {rma_id}: {e}", exc_info=True)
         return False
 
-def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, store_url: str) -> Tuple[bool, str]:
+def _normalize_parcel_ninja_tracking_url(tracking_number: Optional[str], tracking_url: Optional[str] = None) -> str:
+    """Normalize Parcel Ninja tracking URL formats while preserving backward compatibility."""
+    clean_tracking = (tracking_number or "").replace(" ↻", "").strip()
+    base_url = "https://optimise.parcelninja.com/shipment/track"
+
+    if tracking_url and isinstance(tracking_url, str):
+        parsed = urlparse(tracking_url.strip())
+        host = (parsed.netloc or "").lower()
+        path = (parsed.path or "").rstrip("/")
+
+        if host == "optimise.parcelninja.com" and path == "/shipment/track":
+            waybill = parse_qs(parsed.query).get("WaybillNo", [""])[0].strip()
+            if waybill:
+                return f"{base_url}?WaybillNo={unquote(waybill)}"
+            if clean_tracking:
+                return f"{base_url}?WaybillNo={clean_tracking}"
+
+        if host == "optimise.parcelninja.com" and path.startswith("/shipment/track/"):
+            waybill_from_path = path.split("/shipment/track/", 1)[1].strip("/")
+            if waybill_from_path:
+                return f"{base_url}?WaybillNo={unquote(waybill_from_path)}"
+
+    return f"{base_url}?WaybillNo={clean_tracking}"
+
+
+def is_valid_parcel_ninja_tracking_url(tracking_url: str) -> bool:
+    """Strict validation for Parcel Ninja tracking URL override host/path."""
+    if not tracking_url or not isinstance(tracking_url, str):
+        return False
+
+    parsed = urlparse(tracking_url.strip())
+    host = (parsed.netloc or "").lower()
+    path = (parsed.path or "").rstrip("/")
+
+    if parsed.scheme != "https" or host != "optimise.parcelninja.com":
+        return False
+
+    if path == "/shipment/track":
+        query = parse_qs(parsed.query)
+        return bool((query.get("WaybillNo", [""])[0] or "").strip())
+
+    if path.startswith("/shipment/track/"):
+        return bool(path.split("/shipment/track/", 1)[1].strip("/"))
+
+    return False
+
+
+def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, store_url: str, tracking_url: Optional[str] = None) -> Tuple[bool, str]:
     """Update tracking number for a shipment."""
     url = api_url(f"/shipment/{shipment_id}")
     headers = {
         "x-api-key": MY_API_KEY, "X-API-KEY": MY_API_KEY,
         "x-shop-name": store_url, "Content-Type": "application/json"
     }
+    if tracking_url and isinstance(tracking_url, str) and not is_valid_parcel_ninja_tracking_url(tracking_url):
+        logger.warning(
+            "Invalid tracking URL override for push_tracking_update (rma_id=%s, shipment_id=%s, tracking_url=%s)",
+            rma_id,
+            shipment_id,
+            tracking_url,
+        )
+        return False, (
+            "Invalid tracking URL override. Expected either "
+            "https://optimise.parcelninja.com/shipment/track/OPT-... "
+            "or https://optimise.parcelninja.com/shipment/track?WaybillNo=OPT-..."
+        )
+
+    final_tracking_url = tracking_url.strip() if tracking_url and isinstance(tracking_url, str) else _normalize_parcel_ninja_tracking_url(tracking_number)
     payload = {
         "status": "LabelCreated", "carrierName": "CourierGuy",
         "trackingNumber": tracking_number,
-        "trackingURL": f"https://optimise.parcelninja.com/shipment/track?WaybillNo={tracking_number}",
+        "trackingURL": final_tracking_url,
     }
     try:
         res = requests.put(url, headers=headers, json=payload, timeout=15)
@@ -864,7 +926,7 @@ def fetch_inbound_events(
 # ==========================================
 # 6. DATA FETCHING AND CACHING
 # ==========================================
-def scrape_parcel_ninja_status(tracking_number: str) -> str:
+def scrape_parcel_ninja_status(tracking_number: str, tracking_url_override: Optional[str] = None) -> str:
     """
     Scrapes the Parcel Ninja/Optimise website to get the latest tracking status.
     Returns the exact status line with the pipe format: "Day, DD Mon HH:MM | Status" or "N/A" if not found
@@ -876,8 +938,27 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
     # Clean the tracking number - remove any update indicator
     clean_tracking = tracking_number.replace(" ↻", "").strip()
     
-    url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={clean_tracking}"
-    
+    generated_url = _normalize_parcel_ninja_tracking_url(clean_tracking)
+    url = generated_url
+
+    if tracking_url_override and isinstance(tracking_url_override, str):
+        override = tracking_url_override.strip()
+        if is_valid_parcel_ninja_tracking_url(override):
+            url = _normalize_parcel_ninja_tracking_url(clean_tracking, override)
+            logger.info(
+                "scrape_parcel_ninja_status: using normalized override tracking URL (override=%s, normalized=%s)",
+                override,
+                url,
+            )
+        else:
+            logger.warning(
+                "scrape_parcel_ninja_status: invalid override URL, using generated URL (override=%s, generated=%s)",
+                override,
+                generated_url,
+            )
+    else:
+        logger.info("scrape_parcel_ninja_status: using generated URL: %s", generated_url)
+
     try:
         logger.info(f"Scraping Parcel Ninja status from: {url}")
         session = requests.Session() # Use a simple session to avoid retry logic for scraping
@@ -995,7 +1076,9 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
     logger.debug(f"get_shipment_status: tracking_number={tracking_number}")
     # Correctly access the tracking number from the first shipment
     tracking_number = safe_get(shipments[0], "trackingNumber") if len(shipments) > 0 else None
+    tracking_url = safe_get(shipments[0], "trackingURL") if len(shipments) > 0 else None
     logger.debug(f"get_shipment_status: extracted tracking_number='{tracking_number}'")
+    logger.debug(f"get_shipment_status: extracted tracking_url='{tracking_url}'")
 
     if not tracking_number:
         logger.debug("get_shipment_status: No tracking number found in shipments.")
@@ -1003,7 +1086,7 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
 
     # Always use Parcel Ninja Optimise URL for scraping
     logger.info(f"Using Parcel Ninja scraper for tracking number: {tracking_number}")
-    scraped_status = scrape_parcel_ninja_status(tracking_number)
+    scraped_status = scrape_parcel_ninja_status(tracking_number, tracking_url_override=tracking_url)
     
     if scraped_status and scraped_status != "N/A":
         logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
@@ -1773,19 +1856,36 @@ def show_rma_actions_dialog(row_data: pd.Series):
     with tab_tracking:
         st.markdown("#### Update Tracking")
         new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking, key=f"tracking_input_{rma_id}", disabled=st.session_state.get("is_busy", False))
+        tracking_url_override = st.text_input(
+            "Tracking URL (optional override)",
+            value="",
+            key=f"tracking_url_input_{rma_id}",
+            disabled=st.session_state.get("is_busy", False),
+            placeholder="https://optimise.parcelninja.com/shipment/track/OPT-...",
+        )
 
         if st.button("Submit Tracking Update", key=f"submit_tracking_{rma_id}", disabled=st.session_state.get("is_busy", False)):
             if not shipment_id:
                 st.error("Cannot update: No shipment ID found for this RMA.")
             elif new_tracking_number and new_tracking_number.strip():
-                success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
-                if success:
-                    st.success(f"Tracking update for Shipment ID {shipment_id} to '{new_tracking_number}' initiated.")
-                    append_ops_log(f"Updated tracking for RMA {rma_id} to {new_tracking_number}.")
-                    st.cache_data.clear()
-                    st.rerun()
+                cleaned_tracking_url_override = tracking_url_override.strip()
+                if cleaned_tracking_url_override and not is_valid_parcel_ninja_tracking_url(cleaned_tracking_url_override):
+                    st.warning("Tracking URL override must be either https://optimise.parcelninja.com/shipment/track/OPT-... or https://optimise.parcelninja.com/shipment/track?WaybillNo=OPT-...")
                 else:
-                    st.error(f"Tracking update failed: {message}")
+                    success, message = push_tracking_update(
+                        rma_id,
+                        shipment_id,
+                        new_tracking_number,
+                        STORE_URL,
+                        tracking_url=cleaned_tracking_url_override or None,
+                    )
+                    if success:
+                        st.success(f"Tracking update for Shipment ID {shipment_id} to '{new_tracking_number}' initiated.")
+                        append_ops_log(f"Updated tracking for RMA {rma_id} to {new_tracking_number}.")
+                        st.cache_data.clear()
+                        st.rerun()
+                    else:
+                        st.error(f"Tracking update failed: {message}")
             else:
                 st.warning("Tracking number cannot be empty.")
 
