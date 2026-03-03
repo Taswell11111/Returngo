@@ -3005,8 +3005,10 @@ def main():
         })
         
         # Ensure day counters are whole numbers and sort ascending (0 days at top)
-        display_df["Days since requested"] = pd.to_numeric(display_df.get("Days since requested"), errors="coerce").round().astype("Int64")
-        display_df["Days since credit"] = pd.to_numeric(display_df.get("Days since credit"), errors="coerce").round().astype("Int64")
+        if "Days since requested" in display_df:
+            display_df["Days since requested"] = pd.to_numeric(display_df["Days since requested"], errors="coerce").round().astype("Int64")
+        if "Days since credit" in display_df:
+            display_df["Days since credit"] = pd.to_numeric(display_df["Days since credit"], errors="coerce").round().astype("Int64")
         display_df = display_df.sort_values(by=["Days since requested", "No"], ascending=[True, True], na_position="last").reset_index(drop=True)
         display_df["No"] = range(1, len(display_df) + 1)
 
