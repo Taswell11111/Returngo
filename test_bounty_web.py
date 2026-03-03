@@ -2016,6 +2016,10 @@ def render_consolidated_tab():
                 with st.expander(f"Per store breakdown — {status_name}", expanded=True):
                     breakdown_df = by_store.reset_index()
                     breakdown_df.columns = ["Store", "RMA Count"]
+
+                    # Add 'All' row
+                    all_row = pd.DataFrame([{"Store": "All", "RMA Count": total_count}])
+                    breakdown_df = pd.concat([all_row, breakdown_df], ignore_index=True)
                     
                     clickable_df = breakdown_df[breakdown_df["RMA Count"] > 0].reset_index(drop=True)
 
@@ -2036,15 +2040,20 @@ def render_consolidated_tab():
                             if sel_rows:
                                 selected_row_index = sel_rows[0]
                                 selected_store = clickable_df.iloc[selected_row_index]["Store"]
-                                
+
                                 # Toggle filter
                                 current_scope = st.session_state["consolidated_table_scope"]
-                                if current_scope.get("status") == status_name and current_scope.get("store") == selected_store:
+
+                                new_scope_store = None
+                                if selected_store != "All":
+                                    new_scope_store = selected_store
+
+                                if current_scope.get("status") == status_name and current_scope.get("store") == new_scope_store:
                                     st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
                                 else:
                                     st.session_state["consolidated_table_scope"] = {
                                         "status": status_name,
-                                        "store": selected_store
+                                        "store": new_scope_store
                                     }
                                 st.rerun()
                     else:
@@ -2057,14 +2066,23 @@ def render_consolidated_tab():
     active_scope = st.session_state.get("consolidated_table_scope", {"status": None, "store": None})
     scoped_status = active_scope.get("status")
     scoped_store = active_scope.get("store")
-    if scoped_status and scoped_store:
+    if scoped_status:
         status_view_map = {name: mask for name, mask in status_views}
         mask_fn = status_view_map.get(scoped_status)
         if mask_fn is not None:
-            disp = disp[mask_fn(disp) & (disp["Store"] == scoped_store)].copy()
+            mask = mask_fn(disp)
+            if scoped_store:
+                mask = mask & (disp["Store"] == scoped_store)
+            disp = disp[mask].copy()
+
             top_col, _, _ = st.columns([4, 1, 1])
             with top_col:
-                st.info(f"Filtered view: **{scoped_status}** · **{scoped_store}**")
+                filter_text = f"Filtered view: **{scoped_status}**"
+                if scoped_store:
+                    filter_text += f" · **{scoped_store}**"
+                else:
+                    filter_text += " · **All Stores**"
+                st.info(filter_text)
             if st.button("Clear consolidated filter", key="clear_consolidated_scope"):
                 st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
                 st.rerun()
