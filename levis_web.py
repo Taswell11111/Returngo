@@ -707,7 +707,17 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
         "x-shop-name": store_url, "Content-Type": "application/json"
     }
     if tracking_url and isinstance(tracking_url, str) and not is_valid_parcel_ninja_tracking_url(tracking_url):
-        return False, "Invalid tracking URL override. Expected https://optimise.parcelninja.com/shipment/track"
+        logger.warning(
+            "Invalid tracking URL override for push_tracking_update (rma_id=%s, shipment_id=%s, tracking_url=%s)",
+            rma_id,
+            shipment_id,
+            tracking_url,
+        )
+        return False, (
+            "Invalid tracking URL override. Expected either "
+            "https://optimise.parcelninja.com/shipment/track/OPT-... "
+            "or https://optimise.parcelninja.com/shipment/track?WaybillNo=OPT-..."
+        )
 
     final_tracking_url = tracking_url.strip() if tracking_url and isinstance(tracking_url, str) else _normalize_parcel_ninja_tracking_url(tracking_number)
     payload = {
@@ -933,11 +943,19 @@ def scrape_parcel_ninja_status(tracking_number: str, tracking_url_override: Opti
 
     if tracking_url_override and isinstance(tracking_url_override, str):
         override = tracking_url_override.strip()
-        if override.startswith("https://optimise.parcelninja.com/shipment/track/"):
-            url = override
-            logger.info("scrape_parcel_ninja_status: using override tracking URL: %s", url)
+        if is_valid_parcel_ninja_tracking_url(override):
+            url = _normalize_parcel_ninja_tracking_url(clean_tracking, override)
+            logger.info(
+                "scrape_parcel_ninja_status: using normalized override tracking URL (override=%s, normalized=%s)",
+                override,
+                url,
+            )
         else:
-            logger.info("scrape_parcel_ninja_status: override URL not in /shipment/track/OPT-... format, using generated URL: %s", generated_url)
+            logger.warning(
+                "scrape_parcel_ninja_status: invalid override URL, using generated URL (override=%s, generated=%s)",
+                override,
+                generated_url,
+            )
     else:
         logger.info("scrape_parcel_ninja_status: using generated URL: %s", generated_url)
 
@@ -1852,7 +1870,7 @@ def show_rma_actions_dialog(row_data: pd.Series):
             elif new_tracking_number and new_tracking_number.strip():
                 cleaned_tracking_url_override = tracking_url_override.strip()
                 if cleaned_tracking_url_override and not is_valid_parcel_ninja_tracking_url(cleaned_tracking_url_override):
-                    st.warning("Tracking URL override must use https://optimise.parcelninja.com/shipment/track and include a waybill.")
+                    st.warning("Tracking URL override must be either https://optimise.parcelninja.com/shipment/track/OPT-... or https://optimise.parcelninja.com/shipment/track?WaybillNo=OPT-...")
                 else:
                     success, message = push_tracking_update(
                         rma_id,
