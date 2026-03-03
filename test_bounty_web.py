@@ -2029,20 +2029,24 @@ def render_consolidated_tab():
                             key=f"breakdown_table_{status_name}"
                         )
 
-                        if isinstance(selection, dict) and selection.get("selection", {}).get("rows"):
-                            selected_row_index = selection["selection"]["rows"][0]
-                            selected_store = clickable_df.iloc[selected_row_index]["Store"]
-                            
-                            # Toggle filter
-                            current_scope = st.session_state["consolidated_table_scope"]
-                            if current_scope.get("status") == status_name and current_scope.get("store") == selected_store:
-                                st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
-                            else:
-                                st.session_state["consolidated_table_scope"] = {
-                                    "status": status_name,
-                                    "store": selected_store
-                                }
-                            st.rerun()
+                        if isinstance(selection, dict):
+                            sel_content = selection.get("selection", {})
+                            sel_rows = sel_content.get("rows")
+
+                            if sel_rows:
+                                selected_row_index = sel_rows[0]
+                                selected_store = clickable_df.iloc[selected_row_index]["Store"]
+                                
+                                # Toggle filter
+                                current_scope = st.session_state["consolidated_table_scope"]
+                                if current_scope.get("status") == status_name and current_scope.get("store") == selected_store:
+                                    st.session_state["consolidated_table_scope"] = {"status": None, "store": None}
+                                else:
+                                    st.session_state["consolidated_table_scope"] = {
+                                        "status": status_name,
+                                        "store": selected_store
+                                    }
+                                st.rerun()
                     else:
                         # Display non-clickable version if no items with that status
                         st.dataframe(breakdown_df, width='stretch', hide_index=True)
