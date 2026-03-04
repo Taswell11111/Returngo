@@ -46,15 +46,14 @@ script_run_context_logger.addFilter(NoScriptRunContextWarningFilter())
 
 # Load API secrets
 # Add a retry mechanism to handle potential hot-reload race conditions with secrets.
-MY_API_KEY = None
-for _ in range(3): # Try a few times
-    if "Levis_RETURNGO_API_KEY" in st.secrets:
-        MY_API_KEY = st.secrets["Levis_RETURNGO_API_KEY"]
-        break
-    time.sleep(0.3)
+MY_API_KEY = (
+    st.secrets.get("Levis_RETURNGO_API_KEY")
+    or st.secrets.get("RETURNGO_API_KEY_BOUNTY")
+    or st.secrets.get("RETURNGO_API_KEY")
+)
 
 if MY_API_KEY is None:
-    st.error("Application error: Missing 'Levis_RETURNGO_API_KEY' in Streamlit secrets.")
+    st.error("Application error: Missing 'Levis_RETURNGO_API_KEY', 'RETURNGO_API_KEY_BOUNTY', or 'RETURNGO_API_KEY' in Streamlit secrets.")
     # For debugging, let's see what secrets are available
     st.write("Available secrets:", list(st.secrets.keys()))
     st.stop()
