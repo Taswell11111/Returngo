@@ -3268,25 +3268,31 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     sel_rows = sel_event.get("selection", {}).get("rows", []) if isinstance(sel_event, dict) else []
     if sel_rows:
         selected_indices = [int(i) for i in sel_rows]
-        selected_rows = display_df.iloc[selected_indices]
-        selected_rma_ids = [str(val).split("rmaid=")[-1] for val in selected_rows["RMA ID"].tolist()]
+        
+        # Filter indices to prevent out-of-bounds error after re-run/re-filter
+        valid_indices = [i for i in selected_indices if i < len(display_df)]
 
-        st.markdown("---")
-        st.markdown(f"**Selected RMAs ({len(selected_rma_ids)}):** {', '.join(selected_rma_ids)}")
+        if valid_indices:
+            selected_rows = display_df.iloc[valid_indices]
+            selected_rma_ids = [str(val).split("rmaid=")[-1] for val in selected_rows["RMA ID"].tolist()]
 
-        if st.button("🔄 Fetch update for selected RMA(s)", key="btn_fetch_selected_rmas", use_container_width=True):
-            success_count = 0
-            with st.spinner("Fetching latest data for selected RMAs..."):
-                for rma_id in selected_rma_ids:
-                    if update_single_rma(rma_id):
-                        success_count += 1
-            if success_count:
-                st.success(f"Updated {success_count}/{len(selected_rma_ids)} RMA(s).")
-                st.rerun()
-            st.error("No selected RMAs were updated.")
+            st.markdown("---")
+            st.markdown(f"**Selected RMAs ({len(selected_rma_ids)}):** {', '.join(selected_rma_ids)}")
 
-        if len(selected_indices) == 1 and not st.session_state.pop("suppress_row_dialog", False):
-            show_rma_actions_dialog(display_df.iloc[selected_indices[0]])
+            if st.button("🔄 Fetch update for selected RMA(s)", key="btn_fetch_selected_rmas", use_container_width=True):
+                success_count = 0
+                with st.spinner("Fetching latest data for selected RMAs..."):
+                    for rma_id in selected_rma_ids:
+                        if update_single_rma(rma_id):
+                            success_count += 1
+                if success_count:
+                    st.success(f"Updated {success_count}/{len(selected_rma_ids)} RMA(s).")
+                    st.rerun()
+                else:
+                    st.warning("No selected RMAs were updated.")
+
+            if len(valid_indices) == 1 and not st.session_state.pop("suppress_row_dialog", False):
+                show_rma_actions_dialog(display_df.iloc[valid_indices[0]])
 
     try:
         remaining = RATE_LIMIT_INFO.get("remaining")
