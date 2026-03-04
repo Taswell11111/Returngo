@@ -45,12 +45,19 @@ script_run_context_logger.addFilter(NoScriptRunContextWarningFilter())
 # ==========================================
 
 # Load API secrets
-try:
-    MY_API_KEY = st.secrets["Levis_RETURNGO_API_KEY"]
-except KeyError:
+# Add a retry mechanism to handle potential hot-reload race conditions with secrets.
+MY_API_KEY = None
+for _ in range(3): # Try a few times
+    if "Levis_RETURNGO_API_KEY" in st.secrets:
+        MY_API_KEY = st.secrets["Levis_RETURNGO_API_KEY"]
+        break
+    time.sleep(0.3)
+
+if MY_API_KEY is None:
     st.error("Application error: Missing 'Levis_RETURNGO_API_KEY' in Streamlit secrets.")
+    # For debugging, let's see what secrets are available
+    st.write("Available secrets:", list(st.secrets.keys()))
     st.stop()
-    MY_API_KEY = None
 STORE_URL = "levis-sa.myshopify.com"
 PARCELNINJA_USERNAME = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
 PARCELNINJA_PASSWORD = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
