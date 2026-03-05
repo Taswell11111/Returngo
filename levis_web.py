@@ -1390,22 +1390,38 @@ def fetch_and_cache_data() -> pd.DataFrame:
 @st.cache_data(ttl=3600, show_spinner="Fetching 'Done' RMAs from API...")
 def fetch_recent_done_rmas_for_terminal() -> List[dict]:
     """
-    Fetches the most recent 'Done' RMAs directly from the API for display.
+    Fetches the most recent 'Done' RMAs and their full details from the API for display.
     """
     api_key = MY_API_KEY
     if not api_key:
         logger.error("API key not configured for fetching done RMAs.")
         return []
 
-    # The user's example URL uses pagesize=60. We'll fetch one page.
-    done_rmas = fetch_returngo_rmas(
+    # 1. Fetch the list of recent 'Done' RMA summaries
+    done_rma_summaries = fetch_returngo_rmas(
         api_key=api_key,
         store_url=STORE_URL,
         status="Done",
         pagesize=60,
         max_pages=1
     )
-    return done_rmas
+
+    if not done_rma_summaries:
+        return []
+
+    # 2. Fetch full details for each RMA to get the 'lastUpdated' timestamp
+    detailed_rmas = []
+    def get_detail(summary: dict) -> Optional[dict]:
+        rma_id = summary.get("rmaId")
+        if rma_id:
+            return get_rma_by_id(api_key, STORE_URL, rma_id)
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        results = executor.map(get_detail, done_rma_summaries)
+        detailed_rmas = [r for r in results if r is not None]
+
+    return detailed_rmas
 
 
 def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
@@ -2878,18 +2894,18 @@ def main():
         # Build a readable list of RMAs
         rma_rows_html = ""
         for rma in done_rmas_data:
-            rma_id = html.escape(rma.get("rmaId", "N/A"))
-            order_name = html.escape(rma.get("order_name", "N/A"))
-            status = html.escape(rma.get("status", "N/A"))
-            created_dt = get_event_date(rma, "RMA_CREATED")
-            created_str = html.escape(format_date(created_dt) if created_dt else "N/A")
+            rma_id = html.escape(safe_get(rma, "rmaSummary.rmaId", "N/A"))
+            order_name = html.escape(safe_get(rma, "rmaSummary.order_name", "N/A"))
+            status = html.escape(safe_get(rma, "rmaSummary.status", "N/A"))
+            resolved_dt = safe_parse_date_iso(rma.get("lastUpdated"))
+            resolved_str = html.escape(format_date(resolved_dt) if resolved_dt else "N/A")
 
             rma_rows_html += f"""
             <div style="padding: 8px 12px; border-bottom: 1px solid #333; font-family: 'IBM Plex Mono', monospace; font-size: 13px; display: flex; flex-wrap: wrap; gap: 15px;">
                 <div><strong style="color: #888;">RMA ID:</strong> <span style="color: #eee;">{rma_id}</span></div>
                 <div><strong style="color: #888;">Order:</strong> <span style="color: #eee;">{order_name}</span></div>
                 <div><strong style="color: #888;">Status:</strong> <span style="color: #22c55e;">{status}</span></div>
-                <div><strong style="color: #888;">Created:</strong> <span style="color: #eee;">{created_str}</span></div>
+                <div><strong style="color: #888;">Resolved:</strong> <span style="color: #eee;">{resolved_str}</span></div>
             </div>
             """
         
