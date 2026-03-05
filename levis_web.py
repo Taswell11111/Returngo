@@ -518,6 +518,7 @@ def fetch_returngo_rmas(
     status: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    updated_since: Optional[str] = None,
     max_pages: int = 99999,
 ) -> List[dict]:
     """
@@ -547,6 +548,9 @@ def fetch_returngo_rmas(
             
         if end_date:
             params["rma_updated_at"] = f"lte:{end_date}"
+
+        if updated_since:
+            params["rma_updated_at"] = f"gte:{updated_since}"
 
         try:
             start_time = time.time()
@@ -1380,6 +1384,31 @@ def fetch_and_cache_data() -> pd.DataFrame:
     time.sleep(1)
     
     return df
+
+
+@st.cache_data(ttl=CACHE_EXPIRY_HOURS * 3600, show_spinner=False)
+def fetch_resolved_rmas_for_chart(days: int = 8) -> pd.DataFrame:
+    """
+    Fetches RMAs with 'Done' status that were resolved within the last 'days' days.
+    """
+    api_key = MY_API_KEY
+    if not api_key:
+        logger.error("API key not configured for fetching resolved RMAs.")
+        return pd.DataFrame()
+
+    end_date = datetime.now(timezone.utc)
+    start_date = end_date - timedelta(days=days)
+
+    logger.info(f"Fetching 'Done' RMAs from {start_date.isoformat()} to {end_date.isoformat()}")
+    rmas = fetch_returngo_rmas(
+        api_key=api_key,
+        store_url=STORE_URL,
+        status="Done",
+        start_date=start_date.isoformat(),
+        end_date=end_date.isoformat(),
+    )
+    logger.info(f"Fetched {len(rmas)} 'Done' RMAs.")
+    return pd.DataFrame(rmas)
 
 
 def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
@@ -2841,30 +2870,33 @@ def main():
     else:
         st.info("No data available for Requested Timeline")
 
-    st.markdown("### ✅ Resolved RMAs (7 days)")
-    if not df_enriched.empty and "status" in df_enriched.columns and "last_status_update" in df_enriched.columns:
-        resolved_df = df_enriched[df_enriched["status"].astype(str).str.lower() == "done"].copy()
+    st.markdown("### ✅ Resolved RMAs (8 days)")
+    
+    resolved_df = fetch_resolved_rmas_for_chart(days=8)
+
+    if not resolved_df.empty and "resolved_date" in resolved_df.columns:
         resolved_df["_resolved_date"] = pd.to_datetime(
-            resolved_df["last_status_update"],
+            resolved_df["resolved_date"],
             errors="coerce",
             utc=True,
         )
-        cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=7)
+        cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=8)
         resolved_df = resolved_df[resolved_df["_resolved_date"] >= cutoff]
 
         if not resolved_df.empty:
-            resolved_counts = (resolved_df.groupby(resolved_df["_resolved_date"].dt.date) # type: ignore
+            resolved_counts = (resolved_df.groupby(resolved_df["_resolved_date"].dt.date)
                                .size()
                                .reset_index(name="Done Count"))
             resolved_counts.columns = ["Date", "Done Count"]
-            resolved_chart = alt.Chart(resolved_counts).mark_bar(color="#22c55e").encode(
-                x=alt.X("Date:T", title="Date"),
-                y=alt.Y("Done Count:Q", title="Done Count"),
-                tooltip=["Date:T", "Done Count:Q"],
-            ).properties(height=280)
-            st.altair_chart(resolved_chart, use_container_width=True)
+            if not resolved_counts.empty:
+                resolved_chart = alt.Chart(resolved_counts).mark_bar(color="#22c55e").encode(
+                    x=alt.X("Date:T", title="Date"),
+                    y=alt.Y("Done Count:Q", title="Done Count"),
+                    tooltip=["Date:T", "Done Count:Q"],
+                ).properties(height=280)
+                st.altair_chart(resolved_chart, use_container_width=True)
         else:
-            st.info("No RMAs with Done status in the last 7 days.")
+            st.info("No RMAs with Done status in the last 8 days.")
     else:
         st.info("No data available for Resolved RMAs chart.")
 
