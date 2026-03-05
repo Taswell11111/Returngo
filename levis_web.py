@@ -520,6 +520,7 @@ def fetch_returngo_rmas(
     end_date: Optional[str] = None,
     updated_since: Optional[str] = None,
     max_pages: int = 99999,
+    pagesize: int = 100,
 ) -> List[dict]:
     """
     Fetches RMA pages from ReturnGO API using the correct endpoint structure.
@@ -534,7 +535,7 @@ def fetch_returngo_rmas(
         
         # Build params according to API spec
         params = {
-            "pagesize": "100"
+            "pagesize": str(pagesize)
         }
         
         if cursor:
@@ -1386,29 +1387,25 @@ def fetch_and_cache_data() -> pd.DataFrame:
     return df
 
 
-@st.cache_data(ttl=CACHE_EXPIRY_HOURS * 3600, show_spinner=False)
-def fetch_resolved_rmas_for_chart(days: int = 8) -> pd.DataFrame:
+@st.cache_data(ttl=3600, show_spinner="Fetching 'Done' RMAs from API...")
+def fetch_recent_done_rmas_for_terminal() -> List[dict]:
     """
-    Fetches RMAs with 'Done' status that were resolved within the last 'days' days.
+    Fetches the most recent 'Done' RMAs directly from the API for display.
     """
     api_key = MY_API_KEY
     if not api_key:
-        logger.error("API key not configured for fetching resolved RMAs.")
-        return pd.DataFrame()
+        logger.error("API key not configured for fetching done RMAs.")
+        return []
 
-    end_date = datetime.now(timezone.utc)
-    start_date = end_date - timedelta(days=days)
-
-    logger.info(f"Fetching 'Done' RMAs from {start_date.isoformat()} to {end_date.isoformat()}")
-    rmas = fetch_returngo_rmas(
+    # The user's example URL uses pagesize=60. We'll fetch one page.
+    done_rmas = fetch_returngo_rmas(
         api_key=api_key,
         store_url=STORE_URL,
         status="Done",
-        start_date=start_date.isoformat(),
-        end_date=end_date.isoformat(),
+        pagesize=60,
+        max_pages=1
     )
-    logger.info(f"Fetched {len(rmas)} 'Done' RMAs.")
-    return pd.DataFrame(rmas)
+    return done_rmas
 
 
 def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
@@ -2870,35 +2867,30 @@ def main():
     else:
         st.info("No data available for Requested Timeline")
 
-    st.markdown("### ✅ Resolved RMAs (8 days)")
-    
-    resolved_df = fetch_resolved_rmas_for_chart(days=8)
+    st.markdown("### ✅ Recently Resolved RMAs (Live API View)")
 
-    if not resolved_df.empty and "resolved_date" in resolved_df.columns:
-        resolved_df["_resolved_date"] = pd.to_datetime(
-            resolved_df["resolved_date"],
-            errors="coerce",
-            utc=True,
+    done_rmas_data = fetch_recent_done_rmas_for_terminal()
+
+    if done_rmas_data:
+        # Display the curl command as a reference
+        st.code(f"curl -X 'GET' 'https://api.returngo.ai/rmas?pagesize=60&status=Done' -H 'x-shop-name: {STORE_URL}' -H 'x-api-key: ...'", language="bash")
+
+        # Pretty-print the JSON response
+        json_text = json.dumps(done_rmas_data, indent=2)
+
+        st.markdown(
+            f"""
+            <div style='background-color: #0a0a0a; color: #e0e0e0; padding: 15px; 
+                        border-radius: 8px; font-family: "Courier New", monospace; 
+                        font-size: 12px; max-height: 400px; overflow-y: auto; 
+                        border: 1px solid #444;'>
+            <pre style='margin: 0; white-space: pre-wrap;'>{html.escape(json_text)}</pre>
+            </div>
+            """,
+            unsafe_allow_html=True
         )
-        cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=8)
-        resolved_df = resolved_df[resolved_df["_resolved_date"] >= cutoff]
-
-        if not resolved_df.empty:
-            resolved_counts = (resolved_df.groupby(resolved_df["_resolved_date"].dt.date)
-                               .size()
-                               .reset_index(name="Done Count"))
-            resolved_counts.columns = ["Date", "Done Count"]
-            if not resolved_counts.empty:
-                resolved_chart = alt.Chart(resolved_counts).mark_bar(color="#22c55e").encode(
-                    x=alt.X("Date:T", title="Date"),
-                    y=alt.Y("Done Count:Q", title="Done Count"),
-                    tooltip=["Date:T", "Done Count:Q"],
-                ).properties(height=280)
-                st.altair_chart(resolved_chart, use_container_width=True)
-        else:
-            st.info("No RMAs with Done status in the last 8 days.")
     else:
-        st.info("No data available for Resolved RMAs chart.")
+        st.info("No 'Done' RMAs returned from the API or an error occurred.")
 
     # RMA Command Center
     st.markdown("---")
