@@ -3284,7 +3284,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             st.markdown("---")
             st.markdown(f"**Selected RMAs ({len(selected_rma_ids)}):** {', '.join(selected_rma_ids)}")
 
-            if st.button("🔄 Fetch update for selected RMA(s)", key="btn_fetch_selected_rmas", use_container_width=True):
+            if st.button("🔄 Fetch update for selected RMA(s)", key="btn_fetch_selected_rmas", width='stretch'):
                 success_count = 0
                 with st.spinner("Fetching latest data for selected RMAs..."):
                     for rma_id in selected_rma_ids:
