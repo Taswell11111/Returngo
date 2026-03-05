@@ -48,7 +48,6 @@ script_run_context_logger.addFilter(NoScriptRunContextWarningFilter())
 # Add a retry mechanism to handle potential hot-reload race conditions with secrets.
 MY_API_KEY = (
     st.secrets.get("Levis_RETURNGO_API_KEY")
-    or st.secrets.get("RETURNGO_API_KEY_BOUNTY")
     or st.secrets.get("RETURNGO_API_KEY")
 )
 
