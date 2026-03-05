@@ -2874,19 +2874,33 @@ def main():
     if done_rmas_data:
         # Display the curl command as a reference
         st.code(f"curl -X 'GET' 'https://api.returngo.ai/rmas?pagesize=60&status=Done' -H 'x-shop-name: {STORE_URL}' -H 'x-api-key: ...'", language="bash")
+        
+        # Build a readable list of RMAs
+        rma_rows_html = ""
+        for rma in done_rmas_data:
+            rma_id = html.escape(rma.get("rmaId", "N/A"))
+            order_name = html.escape(rma.get("order_name", "N/A"))
+            status = html.escape(rma.get("status", "N/A"))
+            created_dt = get_event_date(rma, "RMA_CREATED")
+            created_str = html.escape(format_date(created_dt) if created_dt else "N/A")
 
-        # Pretty-print the JSON response
-        json_text = json.dumps(done_rmas_data, indent=2)
-
-        st.markdown(
-            f"""
-            <div style='background-color: #0a0a0a; color: #e0e0e0; padding: 15px; 
-                        border-radius: 8px; font-family: "Courier New", monospace; 
-                        font-size: 12px; max-height: 400px; overflow-y: auto; 
-                        border: 1px solid #444;'>
-            <pre style='margin: 0; white-space: pre-wrap;'>{html.escape(json_text)}</pre>
+            rma_rows_html += f"""
+            <div style="padding: 8px 12px; border-bottom: 1px solid #333; font-family: 'IBM Plex Mono', monospace; font-size: 13px; display: flex; flex-wrap: wrap; gap: 15px;">
+                <div><strong style="color: #888;">RMA ID:</strong> <span style="color: #eee;">{rma_id}</span></div>
+                <div><strong style="color: #888;">Order:</strong> <span style="color: #eee;">{order_name}</span></div>
+                <div><strong style="color: #888;">Status:</strong> <span style="color: #22c55e;">{status}</span></div>
+                <div><strong style="color: #888;">Created:</strong> <span style="color: #eee;">{created_str}</span></div>
             </div>
-            """,
+            """
+        
+        final_html = f"""
+        <style>.rma-list-container > div:last-child {{ border-bottom: none; }}</style>
+        <div class="rma-list-container" style='background-color: #1a1a1a; border: 1px solid #444; border-radius: 8px; max-height: 400px; overflow-y: auto;'>
+            {rma_rows_html}
+        </div>
+        """
+        st.markdown(
+            final_html,
             unsafe_allow_html=True
         )
     else:
