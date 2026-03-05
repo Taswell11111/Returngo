@@ -1390,7 +1390,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
 @st.cache_data(ttl=3600, show_spinner="Fetching 'Done' RMAs from API...")
 def fetch_recent_done_rmas_for_terminal() -> List[dict]:
     """
-    Fetches the most recent 'Done' RMAs and their full details from the API for display.
+        Fetches the most recent 'Done' RMAs and their full details from the API for display.
     """
     api_key = MY_API_KEY
     if not api_key:
@@ -2890,35 +2890,18 @@ def main():
     if done_rmas_data:
         # Display the curl command as a reference
         st.code(f"curl -X 'GET' 'https://api.returngo.ai/rmas?pagesize=60&status=Done' -H 'x-shop-name: {STORE_URL}' -H 'x-api-key: ...'", language="bash")
-        
-        # Build a readable list of RMAs
-        rma_rows_html = ""
-        for rma in done_rmas_data:
-            rma_id = html.escape(safe_get(rma, "rmaSummary.rmaId", "N/A"))
-            order_name = html.escape(safe_get(rma, "rmaSummary.order_name", "N/A"))
-            status = html.escape(safe_get(rma, "rmaSummary.status", "N/A"))
-            resolved_dt = safe_parse_date_iso(rma.get("lastUpdated"))
-            resolved_str = html.escape(format_date(resolved_dt) if resolved_dt else "N/A")
 
-            rma_rows_html += f"""
-            <div style="padding: 8px 12px; border-bottom: 1px solid #333; font-family: 'IBM Plex Mono', monospace; font-size: 13px; display: flex; flex-wrap: wrap; gap: 15px;">
-                <div><strong style="color: #888;">RMA ID:</strong> <span style="color: #eee;">{rma_id}</span></div>
-                <div><strong style="color: #888;">Order:</strong> <span style="color: #eee;">{order_name}</span></div>
-                <div><strong style="color: #888;">Status:</strong> <span style="color: #22c55e;">{status}</span></div>
-                <div><strong style="color: #888;">Resolved:</strong> <span style="color: #eee;">{resolved_str}</span></div>
-            </div>
-            """
-        
-        final_html = f"""
-        <style>.rma-list-container > div:last-child {{ border-bottom: none; }}</style>
-        <div class="rma-list-container" style='background-color: #1a1a1a; border: 1px solid #444; border-radius: 8px; max-height: 400px; overflow-y: auto;'>
-            {rma_rows_html}
-        </div>
-        """
-        st.markdown(
-            final_html,
-            unsafe_allow_html=True
-        )
+        # Build a readable list of RMAs
+        rma_lines = []
+        for rma in done_rmas_data:
+            rma_id = safe_get(rma, "rmaSummary.rmaId", "N/A")
+            order_name = safe_get(rma, "rmaSummary.order_name", "N/A")
+            status = safe_get(rma, "rmaSummary.status", "N/A")
+            rma_lines.append(f"rmaId: {rma_id} | status: {status} | order_name: {order_name}")
+
+        # Display in a styled code block
+        if rma_lines:
+            st.code("\n".join(rma_lines), language="text")
     else:
         st.info("No 'Done' RMAs returned from the API or an error occurred.")
 
