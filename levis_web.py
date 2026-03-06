@@ -272,6 +272,27 @@ def get_received_date_from_events_or_comments(rma_data: dict) -> Optional[dateti
     # Return the earliest date found in comments if any
     return min(received_comment_dates) if received_comment_dates else None
 
+def get_done_date_from_comments(rma_data: dict) -> Optional[datetime]:
+    """
+    Finds the timestamp when the RMA status was updated to 'Done' from comments.
+    """
+    comments = safe_get(rma_data, "comments", [])
+    if not comments:
+        return None
+
+    done_comment_dates = []
+    # The pattern is usually "status was updated to <strong>Done</strong>"
+    # A case-insensitive search for "status was updated to" and "done" is robust.
+    for comment in comments:
+        html_text = comment.get("htmlText", "").lower()
+        if "status was updated to" in html_text and "done" in html_text:
+            comment_date = safe_parse_date_iso(comment.get("datetime"))
+            if comment_date:
+                done_comment_dates.append(comment_date)
+
+    # Return the most recent 'Done' comment date
+    return max(done_comment_dates) if done_comment_dates else None
+
 
 def get_resolution_types(rma_data: dict) -> Set[str]:
     """Gets a set of all unique resolution types from the RMA items."""
@@ -1560,6 +1581,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     df["requested_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_CREATED"))
     df["approved_date"] = df["json_data"].apply(lambda x: get_event_date(x, "RMA_APPROVED"))
     df["received_date"] = df["json_data"].apply(get_received_date_from_events_or_comments)
+    df["done_date"] = df["json_data"].apply(get_done_date_from_comments)
     df["last_status_update"] = df["json_data"].apply(
         lambda x: safe_parse_date_iso(safe_get(x, "rmaSummary.updatedAt") or x.get("updatedAt"))
     )
@@ -3006,6 +3028,7 @@ def main():
         "Requested date",
         "Approved date",
         "Received date",
+        "Done date",
         "Client ID",
         "Inbound Status",
         "Inbound update Date",
@@ -3038,6 +3061,7 @@ def main():
             "requested_date": "Requested date",
             "approved_date": "Approved date",
             "received_date": "Received date",
+            "done_date": "Done date",
             "days_since_requested": "Days since requested",
             "days_since_credit": "Days since credit",      # MOVED
             "last_rma_update": "Last RMA Update",
@@ -3054,8 +3078,8 @@ def main():
         display_df = display_df.sort_values(by=["Days since requested", "No"], ascending=[True, True], na_position="last").reset_index(drop=True)
         display_df["No"] = range(1, len(display_df) + 1)
 
-        # Format dates
-        for col in ["Requested date", "Approved date", "Received date"]:
+        # Format dates - ADDED "Done date"
+        for col in ["Requested date", "Approved date", "Received date", "Done date"]:
             if col in display_df.columns:
                 display_df[col] = display_df[col].apply(lambda x: format_date(x) if pd.notna(x) else "-")
         
@@ -3099,6 +3123,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         "Requested date": st.column_config.TextColumn("Requested date"),
         "Approved date": st.column_config.TextColumn("Approved date"),
         "Received date": st.column_config.TextColumn("Received date"),
+        "Done date": st.column_config.TextColumn("Done date"),
         "Days since requested": st.column_config.NumberColumn("Days since requested", 
             help="Number of days since the RMA was requested.",
             format="%d"),
