@@ -1423,7 +1423,7 @@ def fetch_recent_done_rmas_for_terminal() -> List[dict]:
         api_key=api_key,
         store_url=STORE_URL,
         status="Done",
-        pagesize=60,
+        pagesize=30,
         max_pages=1
     )
 
@@ -2911,7 +2911,7 @@ def main():
 
     if done_rmas_data:
         # Display the curl command as a reference
-        st.code(f"curl -X 'GET' 'https://api.returngo.ai/rmas?pagesize=60&status=Done' -H 'x-shop-name: {STORE_URL}' -H 'x-api-key: ...'", language="bash")
+        st.code(f"curl -X 'GET' 'https://api.returngo.ai/rmas?pagesize=30&status=Done' -H 'x-shop-name: {STORE_URL}' -H 'x-api-key: ...'", language="bash")
 
         # Build a readable list of RMAs
         rma_lines = []
@@ -2919,7 +2919,10 @@ def main():
             rma_id = safe_get(rma, "rmaSummary.rmaId", "N/A")
             order_name = safe_get(rma, "rmaSummary.order_name", "N/A")
             status = safe_get(rma, "rmaSummary.status", "N/A")
-            rma_lines.append(f"rmaId: {rma_id} | status: {status} | order_name: {order_name}")
+            last_updated_str = rma.get("lastUpdated")
+            last_updated_dt = safe_parse_date_iso(last_updated_str)
+            formatted_date = format_date(last_updated_dt, "%Y-%m-%d") if last_updated_dt else "N/A"
+            rma_lines.append(f"rmaId: {rma_id} | status: {status} | Updated: {formatted_date} | order_name: {order_name}")
 
         # Display in a styled code block
         if rma_lines:
