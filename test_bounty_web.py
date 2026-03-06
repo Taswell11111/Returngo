@@ -32,6 +32,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from dataclasses import dataclass, field
 from typing import Optional, Dict, List, Set, Any, Tuple, Union, Mapping
+import warnings
 import concurrent.futures
 
 # ─────────────────────────────────────────────
@@ -45,6 +46,14 @@ logging.getLogger("watchdog.observers.inotify_buffer").setLevel(logging.WARNING)
 class _NoScriptCtxFilter(logging.Filter):
     def filter(self, record):
         return "missing ScriptRunContext" not in record.getMessage()
+
+
+# Suppress the specific pandas FutureWarning from pd.concat
+warnings.filterwarnings(
+    "ignore",
+    message="The behavior of DataFrame concatenation with empty or all-NA entries is deprecated.*",
+    category=FutureWarning,
+)
 
 logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").addFilter(_NoScriptCtxFilter())
 
