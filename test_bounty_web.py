@@ -777,17 +777,29 @@ def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_d
             latest_inbound_by_client[client_id] = ib
 
     client_status_map: Dict[str, Dict[str, str]] = {}
-    for client_id, summary in latest_inbound_by_client.items():
+    session = get_pn_session()
+
+    def fetch_status_for_client(item):
+        client_id, summary = item
         inbound_id = summary.get("id")
         if not inbound_id:
-            continue
-        detail = _fetch_pn_inbound_events(store_key, inbound_id)
+            return None
+        
+        detail = _fetch_pn_inbound_events(store_key, inbound_id, session)
         events = (detail or {}).get("events", [])
         latest_ev = events[0] if events else {}
-        client_status_map[client_id] = {
+        
+        return client_id, {
             "inbound_status": latest_ev.get("description") or "-",
             "inbound_update_date": _fmt_pn_ts(latest_ev.get("timeStamp")) if latest_ev else "-",
         }
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        results = executor.map(fetch_status_for_client, latest_inbound_by_client.items())
+        for result in results:
+            if result:
+                client_id, status_data = result
+                client_status_map[client_id] = status_data
 
     return client_status_map
 
