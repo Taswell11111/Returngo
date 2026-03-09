@@ -2126,7 +2126,25 @@ def render_consolidated_tab():
                         st.dataframe(breakdown_df, width='stretch', hide_index=True)
 
     st.markdown('<div class="section-label">📋 Consolidated Data Table</div>', unsafe_allow_html=True)
+    
+    st.text_input(
+        "Search Consolidated Data",
+        key="search_query_input",
+        placeholder="🔍 RMA ID, Order #, Customer Name, or Tracking Number...",
+        label_visibility="collapsed"
+    )
+
     disp = df_all.copy()
+
+    q = st.session_state.get("search_query_input", "").strip().lower()
+    if q:
+        mask = (
+            disp["rma_id"].astype(str).str.lower().str.contains(q, na=False) |
+            disp["order_name"].astype(str).str.lower().str.contains(q, na=False) |
+            disp["tracking_number"].astype(str).str.lower().str.contains(q, na=False) |
+            disp["customer_name"].astype(str).str.lower().str.contains(q, na=False)
+        )
+        disp = disp[mask]
 
     active_scope = st.session_state.get("consolidated_table_scope", {"status": None, "store": None})
     scoped_status = active_scope.get("status")
