@@ -1530,7 +1530,7 @@ def show_rma_actions_dialog(row_data: pd.Series, store_key: str):
         new_tn = st.text_input("New Tracking Number (OPT-)", value=existing_tracking)
         if st.button("Submit Tracking Update"):
             if not shipment_id:
-                st.error("No shipment ID found.")
+                st.error("No shipment ID found. A shipment must be created in ReturnGO before tracking can be updated. This usually happens when the RMA is approved.")
             elif new_tn and new_tn.strip():
                 ok, msg = push_tracking_update(store_key, rma_id, shipment_id, new_tn)
                 if ok:
