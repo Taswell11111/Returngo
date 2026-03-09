@@ -523,6 +523,67 @@ def push_tracking_update(store_key: str, rma_id: str, shipment_id: str, tracking
     except Exception as e:
         return False, str(e)
 
+
+def run_update_sequence(store_key: str, rma_id: str, new_tracking_number: str):
+    """
+    Runs the full sequence for a tracking update:
+    1. Fetches the RMA to get shipment ID and old tracking.
+    2. Pushes the tracking number update.
+    3. Posts a comment to the RMA timeline.
+    """
+    try:
+        # --- STEP 1: FETCH ---
+        append_ops_log(f"Starting update for RMA {rma_id}...")
+        append_ops_log(f"API Call: GET /rma/{rma_id}")
+
+        rma_data = get_rma_by_id(store_key, rma_id)
+        if not rma_data:
+            raise Exception(f"Fetch failed: RMA {rma_id} not found or API error.")
+
+        shipments = rma_data.get("shipments", [])
+        if not shipments:
+            raise Exception("No shipments found on this RMA.")
+
+        shipment = shipments[0]
+        shipment_id = shipment.get("shipmentId")
+        if not shipment_id:
+            raise Exception("Shipment found, but it has no shipmentId.")
+            
+        old_tracking = shipment.get("trackingNumber", "N/A")
+
+        append_ops_log(f"Shipment identified: {shipment_id}")
+        append_ops_log(f"Current tracking: {old_tracking}")
+
+        # --- STEP 2: UPDATE ---
+        append_ops_log(f"API Call: PUT /shipment/{shipment_id}")
+        
+        success, message = push_tracking_update(store_key, rma_id, shipment_id, new_tracking_number)
+        if not success:
+            raise Exception(f"Update failed: {message}")
+
+        append_ops_log(f"Tracking updated successfully to {new_tracking_number}")
+
+        # --- STEP 3: COMMENT ---
+        append_ops_log(f"API Call: POST /rma/{rma_id}/comment")
+        ts_comment = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        comment_html = f"<b>Tracking Updated — {ts_comment}</b><br>Prev: {old_tracking}<br>New: {new_tracking_number}<br>Carrier: CourierGuy"
+        
+        comment_success = post_rma_comment(store_key, rma_id, comment_html)
+        
+        if comment_success:
+            append_ops_log("Timeline comment added to RMA record")
+        else:
+            append_ops_log("Warning: Could not post timeline comment.")
+        
+        append_ops_log("Job completed successfully.")
+        st.success(f"Successfully updated RMA {rma_id}")
+        return True
+
+    except Exception as e:
+        append_ops_log(f"Error: {e}")
+        st.error(f"Failed: {str(e)}")
+        return False
+
 # ─────────────────────────────────────────────
 # ⑦ PARCELNINJA API CALLS
 # ─────────────────────────────────────────────
@@ -1528,20 +1589,14 @@ def show_rma_actions_dialog(row_data: pd.Series, store_key: str):
 
     with tab_tracking:
         new_tn = st.text_input("New Tracking Number (OPT-)", value=existing_tracking)
-        if st.button("Submit Tracking Update"):
-            if not shipment_id:
-                st.error("No shipment ID found. A shipment must be created in ReturnGO before tracking can be updated. This usually happens when the RMA is approved.")
-            elif new_tn and new_tn.strip():
-                ok, msg = push_tracking_update(store_key, rma_id, shipment_id, new_tn)
-                if ok:
-                    st.success(f"Tracking updated to {new_tn}")
-                    append_ops_log(f"Tracking updated: RMA {rma_id} → {new_tn} [{cfg['display_name']}]")
+        if st.button("Run Full Update Sequence"):
+            if new_tn and new_tn.strip():
+                if run_update_sequence(store_key, rma_id, new_tn):
+                    # Invalidate caches and rerun to see the changes
                     st.cache_data.clear()
                     st.rerun()
-                else:
-                    st.error(f"Failed: {msg}")
             else:
-                st.warning("Tracking number cannot be empty.")
+                st.warning("New Tracking Number cannot be empty.")
 
     with tab_details:
         st.json(row_data.get("json_data", {}))

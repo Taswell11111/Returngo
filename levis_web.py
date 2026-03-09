@@ -764,6 +764,60 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
     except Exception as e:
         return False, str(e)
 
+def run_update_sequence(rma_id: str, new_tracking_number: str):
+    try:
+        # --- STEP 1: FETCH ---
+        append_ops_log(f"Starting update for RMA {rma_id}...")
+        append_ops_log(f"API Call: GET /rma/{rma_id}")
+
+        rma_data = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+        if not rma_data:
+            raise Exception(f"Fetch failed: RMA {rma_id} not found or API error.")
+
+        shipments = rma_data.get("shipments", [])
+        if not shipments:
+            raise Exception("No shipments found on this RMA.")
+
+        shipment = shipments[0]
+        shipment_id = shipment.get("shipmentId")
+        if not shipment_id:
+            raise Exception("Shipment found, but it has no shipmentId.")
+            
+        old_tracking = shipment.get("trackingNumber", "N/A")
+
+        append_ops_log(f"Shipment identified: {shipment_id}")
+        append_ops_log(f"Current tracking: {old_tracking}")
+
+        # --- STEP 2: UPDATE ---
+        append_ops_log(f"API Call: PUT /shipment/{shipment_id}")
+        
+        success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
+        if not success:
+            raise Exception(f"Update failed: {message}")
+
+        append_ops_log(f"Tracking updated successfully to {new_tracking_number}")
+
+        # --- STEP 3: COMMENT ---
+        append_ops_log(f"API Call: POST /rma/{rma_id}/comment")
+        ts_comment = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        comment_html = f"<b>Tracking Updated — {ts_comment}</b><br>Prev: {old_tracking}<br>New: {new_tracking_number}<br>Carrier: CourierGuy"
+        
+        comment_success = post_rma_comment(MY_API_KEY, STORE_URL, rma_id, comment_html)
+        
+        if comment_success:
+            append_ops_log("Timeline comment added to RMA record")
+        else:
+            append_ops_log("Warning: Could not post timeline comment.")
+        
+        append_ops_log("Job completed successfully.")
+        st.success(f"Successfully updated RMA {rma_id}")
+        return True
+
+    except Exception as e:
+        append_ops_log(f"Error: {e}")
+        st.error(f"Failed: {str(e)}")
+        return False
+
 def _fmt_pn_ts(ts: Optional[str]) -> str:
     dt = _parse_pn_ts(ts)
     return dt.strftime("%Y-%m-%d %H:%M") if dt else "-"
@@ -1925,36 +1979,12 @@ def show_rma_actions_dialog(row_data: pd.Series):
     with tab_tracking:
         st.markdown("#### Update Tracking")
         new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking, key=f"tracking_input_{rma_id}", disabled=st.session_state.get("is_busy", False))
-        tracking_url_override = st.text_input(
-            "Tracking URL (optional override)",
-            value="",
-            key=f"tracking_url_input_{rma_id}",
-            disabled=st.session_state.get("is_busy", False),
-            placeholder="https://optimise.parcelninja.com/shipment/track/OPT-...",
-        )
 
-        if st.button("Submit Tracking Update", key=f"submit_tracking_{rma_id}", disabled=st.session_state.get("is_busy", False)):
-            if not shipment_id:
-                st.error("Cannot update: No shipment ID found for this RMA.")
-            elif new_tracking_number and new_tracking_number.strip():
-                cleaned_tracking_url_override = tracking_url_override.strip()
-                if cleaned_tracking_url_override and not is_valid_parcel_ninja_tracking_url(cleaned_tracking_url_override):
-                    st.warning("Tracking URL override must be either https://optimise.parcelninja.com/shipment/track/OPT-... or https://optimise.parcelninja.com/shipment/track?WaybillNo=OPT-...")
-                else:
-                    success, message = push_tracking_update(
-                        rma_id,
-                        shipment_id,
-                        new_tracking_number,
-                        STORE_URL,
-                        tracking_url=cleaned_tracking_url_override or None,
-                    )
-                    if success:
-                        st.success(f"Tracking update for Shipment ID {shipment_id} to '{new_tracking_number}' initiated.")
-                        append_ops_log(f"Updated tracking for RMA {rma_id} to {new_tracking_number}.")
-                        st.cache_data.clear()
-                        st.rerun()
-                    else:
-                        st.error(f"Tracking update failed: {message}")
+        if st.button("Run Full Update Sequence", key=f"submit_tracking_{rma_id}", disabled=st.session_state.get("is_busy", False)):
+            if new_tracking_number and new_tracking_number.strip():
+                if run_update_sequence(rma_id, new_tracking_number):
+                    st.cache_data.clear()
+                    st.rerun()
             else:
                 st.warning("Tracking number cannot be empty.")
 
