@@ -2132,7 +2132,6 @@ def render_consolidated_tab():
                                         "status": status_name,
                                         "store": new_scope_store
                                     }
-                                st.rerun()
                     else:
                         # Display non-clickable version if no items with that status
                         st.dataframe(breakdown_df, width='stretch', hide_index=True)
