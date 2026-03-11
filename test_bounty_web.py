@@ -1643,12 +1643,13 @@ def show_data_table_log():
 # ─────────────────────────────────────────────
 def render_metric_card(col, label: str, count_key: str, filter_name: str, counts: dict):
     count = counts.get(count_key, 0)
-    cls = "metric-card"
+    is_selected = filter_name in st.session_state.get("active_filters", set())
+    cls = "metric-card selected" if is_selected else "metric-card"
     with col:
         st.markdown(f'<div class="{cls}"><div class="count">{count}</div><div class="label">{label}</div></div>',
                     unsafe_allow_html=True)
         st.markdown("<div class='filter-button-wrapper'>", unsafe_allow_html=True)
-        if st.button("⬛", key=f"btn_fc_{filter_name}_{st.session_state.get('active_store','')}", width='stretch'):
+        if st.button("⬛", key=f"btn_fc_{filter_name}_{st.session_state.get('active_store','')}", use_container_width=True):
             toggle_filter(filter_name)
             st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
