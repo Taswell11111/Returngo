@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from typing import Optional, Dict, List, Set, Any, Tuple, Union, Mapping
 import warnings
 import concurrent.futures
+import altair as alt
+
 
 # ─────────────────────────────────────────────
 # LOGGING
@@ -2020,6 +2022,31 @@ def render_consolidated_tab():
         return
 
     df_all = pd.concat(all_frames, ignore_index=True)
+
+    st.metric("Total Active RMAs", len(df_all))
+
+    # RMA Request Date Chart
+    rma_requests = df_all[df_all['requested_date'].notna()].copy()
+    if not rma_requests.empty:
+        rma_requests['request_date_only'] = rma_requests['requested_date'].dt.date
+        chart_data = rma_requests.groupby('request_date_only').size().reset_index(name='count')
+        
+        chart_data['request_date_only'] = pd.to_datetime(chart_data['request_date_only'])
+
+        st.markdown("#### RMA Requests by Date (All Stores)")
+        st.altair_chart(
+            alt.Chart(chart_data).mark_bar(color="#f59e0b").encode(
+                x=alt.X('request_date_only:T', axis=alt.Axis(title='Date', format='%d %b')),
+                y=alt.Y('count:Q', axis=alt.Axis(title='Number of RMAs')),
+                tooltip=[
+                    alt.Tooltip('request_date_only:T', title='Date', format='%Y-%m-%d'),
+                    alt.Tooltip('count:Q', title='RMAs')
+                ]
+            ).properties(
+                height=250
+            ).interactive(),
+            use_container_width=True
+        )
 
     # Re-introduce summary table with timestamps
     st.markdown('<div class="section-label">🏢 Store Sync Status</div>', unsafe_allow_html=True)
