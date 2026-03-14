@@ -143,11 +143,11 @@ STORE_CONFIG: Dict[str, dict] = {
 
 PN_BASE = "https://storeapi.parcelninja.com/api/v1"
 PN_INBOUND_STATUS = {
-    200: {"label": "Awaiting Arrival",           "color": "#f59e0b"},
-    201: {"label": "Arrived at Warehouse",       "color": "#3b82f6"},
-    202: {"label": "Being Processed",            "color": "#8b5cf6"},
-    203: {"label": "Processing Complete",        "color": "#10b981"},
-    204: {"label": "Complete — Variance",        "color": "#ef4444"},
+    200: {"label": "Awaiting Arrival",      "color": "#f59e0b", "emoji": "🚚"},
+    201: {"label": "Arrived at Warehouse",  "color": "#3b82f6", "emoji": "📦"},
+    202: {"label": "Being Processed",       "color": "#8b5cf6", "emoji": "⚙️"},
+    203: {"label": "Processing Complete",   "color": "#10b981", "emoji": "✅"},
+    204: {"label": "Complete — Variance",   "color": "#ef4444", "emoji": "⚠️"},
 }
 
 ACTIVE_RG_STATUSES = ["Pending", "Approved", "Received"]
@@ -1671,7 +1671,7 @@ def show_rmas_for_date_dialog(df, selected_date):
         if col not in rmas_on_date.columns:
             rmas_on_date[col] = "-"
             
-    st.dataframe(rmas_on_date[display_cols], hide_index=True, use_container_width=True)
+    st.dataframe(rmas_on_date[display_cols], hide_index=True, width='stretch')
 
 
 # ─────────────────────────────────────────────
