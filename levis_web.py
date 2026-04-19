@@ -208,15 +208,26 @@ def format_recent_sync_detail() -> str:
 
 
 def safe_get(data: Any, path: str, default=None) -> Any:
-    """Safely extract nested dict value using dot notation."""
-    if not isinstance(data, dict):
+    """Safely extract nested dict/list value using dot notation (e.g. 'shipments.0.id')."""
+    if data is None:
         return default
     keys = path.split(".")
     val = data
     for k in keys:
-        if not isinstance(val, dict):
+        if isinstance(val, dict):
+            val = val.get(k, default)
+        elif isinstance(val, (list, tuple)):
+            try:
+                idx = int(k)
+                if 0 <= idx < len(val):
+                    val = val[idx]
+                else:
+                    return default
+            except (ValueError, TypeError):
+                return default
+        else:
             return default
-        val = val.get(k, default)
+        
         if val is None:
             return default
     return val
@@ -569,7 +580,8 @@ def fetch_returngo_rmas(
             params["rma_created_at"] = f"gte:{start_date}"
             
         if end_date:
-            params["rma_updated_at"] = f"lte:{end_date}"
+            # Consistent with start_date targeting rma_created_at
+            params["rma_created_at"] = f"lte:{end_date}"
 
         if updated_since:
             params["rma_updated_at"] = f"gte:{updated_since}"
@@ -1157,11 +1169,10 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
         logger.debug("get_shipment_status: No valid shipments array in RMA data.")
         return None
 
-    tracking_number = safe_get(shipments, "0.trackingNumber")
-    logger.debug(f"get_shipment_status: tracking_number={tracking_number}")
     # Correctly access the tracking number from the first shipment
-    tracking_number = safe_get(shipments[0], "trackingNumber") if len(shipments) > 0 else None
-    tracking_url = safe_get(shipments[0], "trackingURL") if len(shipments) > 0 else None
+    tracking_number = safe_get(rma_data, "shipments.0.trackingNumber")
+    tracking_url = safe_get(rma_data, "shipments.0.trackingURL")
+    
     logger.debug(f"get_shipment_status: extracted tracking_number='{tracking_number}'")
     logger.debug(f"get_shipment_status: extracted tracking_url='{tracking_url}'")
 
@@ -1179,11 +1190,6 @@ def get_shipment_status(rma_data: dict) -> Optional[str]:
     else:
         logger.warning(f"Parcel Ninja scraper returned N/A for tracking {tracking_number}")
         return "N/A"
-
-    # Always return the scraped status, even if it's "N/A" or an error message.
-    # The enrichment function will handle how to display it.
-    logger.info(f"Parcel Ninja scraper returned '{scraped_status}' for tracking {tracking_number}")
-    return scraped_status
 
 
 def get_incremental_since() -> Optional[datetime]:
@@ -1721,7 +1727,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         
         # A key failure: an approved/received RMA that is missing a tracking number
         if status.lower() in ["approved", "received"] and not str(row.get("tracking_number", "")).strip():
-            failures.append("COURIER_CANCELLED")
+            failures.append("MISSING_TRACKING")
         if status.lower() == "received" and resolution_actioned.lower() != "yes":
             failures.append("NO_RESOLUTION")
 
@@ -2009,12 +2015,14 @@ def show_update_tracking_dialog(row_data: pd.Series):
         if not shipment_id:
             st.error("Cannot update: No shipment ID found for this RMA. Please ensure the RMA has a shipment.")
         elif new_tracking_number and new_tracking_number.strip():
-            # Call the push_tracking_update function from temp_update_rma_tracking.py
-            # Note: This requires importing push_tracking_update and defining MY_API_KEY and STORE_URL
-            # For this example, we'll simulate the call.
-            # success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
-            # if success:
-            st.success(f"Tracking update for Shipment ID {shipment_id} to '{new_tracking_number}' initiated. (Simulated)")
+            # Actually call the push_tracking_update function
+            success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
+            if success:
+                st.success(f"Successfully updated tracking for Shipment ID {shipment_id} to '{new_tracking_number}'.")
+                st.cache_data.clear()
+                st.rerun()
+            else:
+                st.error(f"Failed to update tracking: {message}")
         else:
             st.warning("Tracking number cannot be empty.")
 
@@ -3324,7 +3332,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         style_df.loc[no_resolution_mask, :] = 'background-color: rgba(253, 224, 71, 0.4);' # yellow with opacity
 
         # Red highlight for other failures (will override yellow if both are present, e.g., "COURIER_CANCELLED,NO_RESOLUTION")
-        other_failures_mask = df['failures'].str.contains("COURIER_CANCELLED", na=False) | (df['Tracking Status'] == 'No tracking number')
+        other_failures_mask = df['failures'].str.contains("COURIER_CANCELLED|MISSING_TRACKING", na=False) | (df['Tracking Status'] == 'No tracking number')
         style_df.loc[other_failures_mask, :] = 'background-color: rgba(220, 38, 38, 0.35); color: #fee2e2;'
 
         res_actioned_mask = (df['Resolution actioned'] == 'Yes') & (df['RMA Status'] == 'Approved')
