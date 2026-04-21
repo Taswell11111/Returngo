@@ -3255,9 +3255,9 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
 
-    # Prepare TSV for copy
-    tsv_rows = [display_cols] + table_df.astype(str).values.tolist()
-    tsv_text = "\n".join(["\t".join(row) for row in tsv_rows])
+    # Prepare TSV for copy with robust string conversion to avoid TypeErrors
+    tsv_rows = [display_cols] + table_df.values.tolist()
+    tsv_text = "\n".join(["\t".join([str(val) if pd.notna(val) else "-" for val in row]) for row in tsv_rows])
     
     action_col1, action_col2 = st.columns([1, 1])
     with action_col1:
