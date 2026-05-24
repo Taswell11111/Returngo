@@ -160,6 +160,8 @@ CACHE_EXPIRY_SECS = 43200   # 12 h
 USER_SETTINGS_FILE  = Path("bounty_user_settings.pkl")
 PERFORMANCE_FILE    = Path("bounty_perf_metrics.pkl")
 SYNC_TIMESTAMPS_FILE = Path("bounty_sync_timestamps.pkl")
+SYNC_HISTORY_FILE = Path("bounty_sync_history.pkl")
+SYNC_HISTORY_LIMIT = 12
 
 RATE_LIMIT_HIT  = threading.Event()
 RATE_LIMIT_INFO: Dict[str, Any] = {"remaining": None, "limit": None, "reset": None, "updated_at": None}
@@ -1438,21 +1440,20 @@ def show_ops_log():
 # ─────────────────────────────────────────────
 # ⑭ CSS INJECTION
 # ─────────────────────────────────────────────
-def inject_css(accent: str, accent_dark: str):
+def inject_css(accent: str, accent_dark: str, dark_mode: bool = True):
     rgb_accent = hex_to_rgb_str(accent)
-    st.markdown(f"""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600&display=swap');
 
-:root {{
-    --bg:        #0A0A0A;
-    --bg2:       #141414;
-    --bg3:       #1F1F1F;
-    --border:    #2A2A2A;
-    --border2:   #3A3A3A;
-    --text:      #EAEAEA;
-    --muted:     #888888;
-    --dim:       #555555;
+    if dark_mode:
+        root_vars = f""":root {{
+    /* Softer, modern dark palette */
+    --bg:        #0f1724;   /* slightly softened background */
+    --bg2:       #0f1a2b;   /* sidebar / panels */
+    --bg3:       #111826;   /* cards and surfaces */
+    --border:    #223144;   /* subtle borders */
+    --border2:   #2b3b4f;   /* secondary border */
+    --text:      #E6EEF6;   /* softer white */
+    --muted:     #9aa6b2;   /* calmer muted */
+    --dim:       #7b8a99;   /* dim text */
     --accent:    {accent};
     --accent-dk: {accent_dark};
     --green:     #28a745;
@@ -1463,7 +1464,35 @@ def inject_css(accent: str, accent_dark: str):
     --font:      'Barlow', sans-serif;
     --font-cond: 'Barlow Condensed', sans-serif;
     --mono:      'IBM Plex Mono', monospace;
-}}
+}}"""
+    else:
+        root_vars = f""":root {{
+    /* Light / soft palette */
+    --bg:        #f7fafc;
+    --bg2:       #f3f4f6;
+    --bg3:       #ffffff;
+    --border:    #e6e9ef;
+    --border2:   #e1e5ec;
+    --text:      #0f1724;
+    --muted:     #64748b;
+    --dim:       #475569;
+    --accent:    {accent};
+    --accent-dk: {accent_dark};
+    --green:     #16a34a;
+    --amber:     #f59e0b;
+    --red:       #ef4444;
+    --purple:    #7c3aed;
+    --blue:      #2563eb;
+    --font:      'Barlow', sans-serif;
+    --font-cond: 'Barlow Condensed', sans-serif;
+    --mono:      'IBM Plex Mono', monospace;
+}}"""
+
+    st.markdown(f"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600&display=swap');
+
+{root_vars}
 
 html, body, [class*="css"] {{
     font-family: var(--font) !important;
@@ -1514,45 +1543,61 @@ html, body, [class*="css"] {{
 
 /* METRIC CARDS (clickable, same pattern as Levi's) */
 .metric-card {{
-    background: var(--bg3);
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.02));
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 1rem 1rem 0.6rem;
     text-align: center;
     position: relative;
     overflow: hidden;
     cursor: pointer;
-    transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
+    transition: border-color 0.18s, background 0.18s, box-shadow 0.18s, transform 0.12s;
+    box-shadow: 0 6px 18px rgba(2,6,23,0.08);
 }}
 .metric-card::before {{
     content: '';
-    position: absolute; top: 0; left: 0; right: 0; height: 2px;
-    background: var(--border2);
-    transition: background 0.15s;
+    position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    background: linear-gradient(90deg, rgba({rgb_accent},0.9), rgba({rgb_accent},0.4));
+    transition: opacity 0.18s;
+    opacity: 0.18;
 }}
 .metric-card:hover {{ 
     border-color: var(--accent); 
-    background: rgba({rgb_accent},0.08); 
-    box-shadow: 0 3px 6px rgba(0,0,0,0.16), 0 3px 6px rgba(0,0,0,0.23);
+    background: rgba({rgb_accent},0.06); 
+    box-shadow: 0 10px 30px rgba(2,6,23,0.12);
+    transform: translateY(-3px);
 }}
 .metric-card.selected {{
     border-color: var(--accent);
     background: rgba({rgb_accent},0.12);
 }}
-.metric-card.selected::before {{ background: var(--accent); }}
+.metric-card.selected::before {{ opacity: 1; }}
 .metric-card .count {{
     font-family: var(--font-cond);
-    font-size: 2.6rem; font-weight: 900;
+    font-size: 2.2rem; font-weight: 800;
     color: var(--text); line-height: 1;
     transition: color 0.15s;
 }}
 .metric-card .label {{
-    font-size: 0.78rem; font-weight: 700;
-    text-transform: uppercase; letter-spacing: 0.09em;
-    color: var(--muted); margin-top: 0.3rem;
+    font-size: 0.78rem; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--muted); margin-top: 0.35rem;
 }}
 .metric-card.selected .count {{ color: var(--accent); }}
+
+/* Responsive grid for metric cards */
+.metric-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+    align-items: stretch;
+    margin-bottom: 0.6rem;
+}}
+.metric-card .sub-metrics {{
+    display:flex; justify-content:space-between; gap:8px; margin-top:0.6rem; font-size:0.9rem; color:var(--muted);
+}}
+.metric-card .sub-metrics .item {{ display:flex; flex-direction:column; align-items:center; gap:2px; }}
+.metric-card .history {{ font-size:0.72rem; color:var(--dim); margin-top:0.4rem; text-align:center; }}
 
 /* Filter button (invisible underneath metric card) */
 .filter-button-wrapper .stButton button {{
@@ -2152,18 +2197,114 @@ def render_consolidated_tab():
                         enr = get_enriched_store_df(sk)
                         counts = compute_counts(enr) if enr is not None else {}
                         summary_rows.append({
+                            "store_key": sk,
                             "Store": scfg.get("display_name", sk),
                             "Pending": counts.get("Pending", 0),
                             "Approved": counts.get("Approved", 0),
                             "Received": counts.get("Received", 0),
                             "Total Open": counts.get("Total Open", 0),
                         })
-                    summary_df = pd.DataFrame(summary_rows)
-                    # Show compact table inline
+
+                    # Load persistent history map and previous summary
+                    history_map = _load_file(SYNC_HISTORY_FILE, dict) or {}
+                    prev_list = st.session_state.get("last_sync_summary") or []
+                    prev_map = {r.get("store_key") or r.get("Store"): r for r in prev_list}
+
+                    def _safe_int(x, default=0):
+                        try:
+                            if x is None:
+                                return default
+                            return int(x)
+                        except Exception:
+                            try:
+                                return int(float(x))
+                            except Exception:
+                                return default
+
+                    def _maybe_int(x):
+                        try:
+                            if x is None:
+                                return None
+                            return int(x)
+                        except Exception:
+                            try:
+                                return int(float(x))
+                            except Exception:
+                                return None
+
                     st.markdown("**Sync Summary (per store)**")
-                    st.dataframe(summary_df, width='stretch', hide_index=True)
-                    # persist last summary for diagnostics
-                    st.session_state["last_sync_summary"] = summary_df.to_dict(orient="records")
+                    cards_html = ['<div class="metric-grid">']
+                    for row in summary_rows:
+                        sk = row["store_key"]
+                        store_name = row.get("Store", "?")
+                        prev = prev_map.get(sk) or {}
+
+                        p_cur = _safe_int(row.get("Pending", 0), 0)
+                        p_prev = _maybe_int(prev.get("Pending")) if prev else None
+                        p_delta = None if p_prev is None else (p_cur - p_prev)
+
+                        a_cur = _safe_int(row.get("Approved", 0), 0)
+                        a_prev = _maybe_int(prev.get("Approved")) if prev else None
+                        a_delta = None if a_prev is None else (a_cur - a_prev)
+
+                        r_cur = _safe_int(row.get("Received", 0), 0)
+                        r_prev = _maybe_int(prev.get("Received")) if prev else None
+                        r_delta = None if r_prev is None else (r_cur - r_prev)
+
+                        # Build recent history deltas for Pending (last N entries + current)
+                        hist = history_map.get(sk, []) or []
+                        pending_series = [_safe_int(h.get("Pending", 0), 0) for h in hist[-(SYNC_HISTORY_LIMIT-1):]] + [p_cur]
+                        pending_deltas = [f"{pending_series[i] - pending_series[i-1]:+d}" for i in range(1, len(pending_series))] if len(pending_series) > 1 else []
+                        pending_history_str = ", ".join(pending_deltas)
+
+                        def _delta_color(d):
+                            if d is None:
+                                return "var(--dim)"
+                            return "var(--red)" if d > 0 else ("var(--green)" if d < 0 else "var(--dim)")
+
+                        p_color = _delta_color(p_delta)
+                        a_color = _delta_color(a_delta)
+                        r_color = _delta_color(r_delta)
+
+                        cards_html.append(
+                            f'<div class="metric-card">'
+                            f'<div class="label">{store_name}</div>'
+                            f'<div class="count">{row.get("Total Open", 0)}</div>'
+                            f'<div class="sub-metrics">'
+                            f'<div class="item">Pending<br><b>{p_cur}</b><span style="color:{p_color};">{(f"{p_delta:+d}" if p_delta is not None else "")}</span></div>'
+                            f'<div class="item">Approved<br><b>{a_cur}</b><span style="color:{a_color};">{(f"{a_delta:+d}" if a_delta is not None else "")}</span></div>'
+                            f'<div class="item">Received<br><b>{r_cur}</b><span style="color:{r_color};">{(f"{r_delta:+d}" if r_delta is not None else "")}</span></div>'
+                            f'</div>'
+                            f'<div class="history">Δ: {pending_history_str}</div>'
+                            f'</div>'
+                        )
+
+                    cards_html.append('</div>')
+                    st.markdown("".join(cards_html), unsafe_allow_html=True)
+
+                    # Persist last summary and update persistent history
+                    for row in summary_rows:
+                        sk = row["store_key"]
+                        history_map.setdefault(sk, [])
+                        history_map[sk].append({
+                            "timestamp": datetime.now(timezone.utc),
+                            "Pending": row.get("Pending", 0),
+                            "Approved": row.get("Approved", 0),
+                            "Received": row.get("Received", 0),
+                            "Total Open": row.get("Total Open", 0),
+                        })
+                        if len(history_map[sk]) > SYNC_HISTORY_LIMIT:
+                            history_map[sk] = history_map[sk][-SYNC_HISTORY_LIMIT:]
+                    _save_file(SYNC_HISTORY_FILE, history_map)
+
+                    st.session_state["last_sync_summary"] = summary_rows
+
+                    # Append compact ops log line summarising totals
+                    try:
+                        totals_text = ", ".join([f"{r['Store']}: O={r.get('Total Open',0)} P={r.get('Pending',0)} A={r.get('Approved',0)} R={r.get('Received',0)}" for r in summary_rows])
+                        append_ops_log(f"Sync summary: {totals_text}")
+                    except Exception:
+                        pass
                 except Exception as e:
                     logger.warning(f"Failed to build sync summary: {e}")
 
@@ -2515,6 +2656,7 @@ def init_state():
         "tracking_multi":   [],
         "search_query_input": "",
         "user_settings":    _load_file(USER_SETTINGS_FILE, UserSettings),
+        "sync_history":     _load_file(SYNC_HISTORY_FILE, dict),
         "performance_metrics": _load_file(PERFORMANCE_FILE, PerformanceMetrics),
         "disconnected":     False,
     }
@@ -2552,7 +2694,12 @@ def main():
 
     store_key = st.session_state["active_store"]
     cfg = STORE_CONFIG.get(store_key, STORE_CONFIG["diesel"]) # Default to diesel if key is bad
-    inject_css(cfg["accent"], cfg["accent_dark"])
+    us = st.session_state.get("user_settings")
+    if isinstance(us, dict):
+        dark_mode_setting = us.get("dark_mode", True)
+    else:
+        dark_mode_setting = getattr(us, "dark_mode", True)
+    inject_css(cfg["accent"], cfg["accent_dark"], dark_mode_setting)
 
     # ── SIDEBAR ──────────────────────────────────
     with st.sidebar:
@@ -2579,6 +2726,27 @@ def main():
                     st.rerun()
         
         st.markdown("---")
+
+        # Appearance
+        st.markdown("**Appearance**")
+        us = st.session_state.get("user_settings")
+        if isinstance(us, dict):
+            old_dark = us.get("dark_mode", True)
+        else:
+            old_dark = getattr(us, "dark_mode", True)
+        theme_choice = st.radio("Theme", ("Dark", "Light"), index=0 if old_dark else 1, key="ui_theme_choice")
+        new_dark = True if theme_choice == "Dark" else False
+        if new_dark != old_dark:
+            if us is None:
+                us = {"dark_mode": new_dark}
+            elif isinstance(us, dict):
+                us["dark_mode"] = new_dark
+            else:
+                setattr(us, "dark_mode", new_dark)
+            st.session_state["user_settings"] = us
+            _save_file(USER_SETTINGS_FILE, us)
+            append_ops_log(f"Theme changed to {'Dark' if new_dark else 'Light'}")
+            st.rerun()
 
         # Sync controls
         st.markdown("**Cache & Sync**")
