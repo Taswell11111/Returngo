@@ -1282,6 +1282,62 @@ def apply_additional_filters(df: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
+def normalize_order_search_value(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def parse_search_terms(query: str) -> List[str]:
+    if not query:
+        return []
+    terms: List[str] = []
+    for raw_term in re.split(r"[,\r\n]+", str(query)):
+        term = normalize_order_search_value(raw_term)
+        if term:
+            terms.append(term)
+    return terms
+
+
+def _normalized_search_series(df: pd.DataFrame, column: str) -> pd.Series:
+    if column not in df.columns:
+        return pd.Series("", index=df.index)
+    return df[column].astype(str).map(normalize_order_search_value)
+
+
+def build_consolidated_search_mask(df: pd.DataFrame, query: str) -> pd.Series:
+    normalized_query = normalize_order_search_value(query)
+    if not normalized_query:
+        return pd.Series(True, index=df.index)
+
+    rma_values = _normalized_search_series(df, "rma_id")
+    order_values = _normalized_search_series(df, "order_name")
+    tracking_values = _normalized_search_series(df, "tracking_number")
+    customer_values = _normalized_search_series(df, "customer_name")
+    terms = parse_search_terms(query)
+
+    if len(terms) <= 1:
+        return (
+            rma_values.str.contains(normalized_query, na=False, regex=False) |
+            order_values.str.contains(normalized_query, na=False, regex=False) |
+            tracking_values.str.contains(normalized_query, na=False, regex=False) |
+            customer_values.str.contains(normalized_query, na=False, regex=False)
+        )
+
+    term_set = set(terms)
+    hashless_terms = {term.lstrip("#") for term in terms}
+    order_hashless = order_values.str.lstrip("#")
+
+    order_mask = order_values.isin(term_set) | order_hashless.isin(hashless_terms)
+    fallback_mask = pd.Series(False, index=df.index)
+    for term in terms:
+        fallback_mask |= (
+            rma_values.str.contains(term, na=False, regex=False) |
+            tracking_values.str.contains(term, na=False, regex=False) |
+            customer_values.str.contains(term, na=False, regex=False)
+        )
+    return order_mask | fallback_mask
+
+
 def toggle_filter(f: str):
     if "active_filters" not in st.session_state:
         st.session_state.active_filters = set()
@@ -2228,21 +2284,15 @@ def render_consolidated_tab():
     st.text_input(
         "Search Consolidated Data",
         key="search_query_input",
-        placeholder="RMA ID, Order #, Customer Name, or Tracking Number...",
+        placeholder="Order # list, RMA ID, Customer, or Tracking...",
         label_visibility="collapsed"
     )
 
     disp = df_all.copy()
 
-    q = st.session_state.get("search_query_input", "").strip().lower()
-    if q:
-        mask = (
-            disp["rma_id"].astype(str).str.lower().str.contains(q, na=False) |
-            disp["order_name"].astype(str).str.lower().str.contains(q, na=False) |
-            disp["tracking_number"].astype(str).str.lower().str.contains(q, na=False) |
-            disp["customer_name"].astype(str).str.lower().str.contains(q, na=False)
-        )
-        disp = disp[mask]
+    q = st.session_state.get("search_query_input", "")
+    if q.strip():
+        disp = disp[build_consolidated_search_mask(disp, q)]
 
     active_scope = st.session_state.get("consolidated_table_scope", {"status": None, "store": None})
     scoped_status = active_scope.get("status")
