@@ -1116,8 +1116,25 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
     # Parcelninja inbound cross-reference → client_id
     min_approved = df["approved_date"].min()
     max_approved = df["approved_date"].max()
-    if pd.notna(min_approved) and pd.notna(max_approved):
-        inbounds = fetch_parcelninja_inbounds(store_key, min_approved, max_approved)
+    # Fallback to requested_date or created_at when approved_date is missing
+    if not (pd.notna(min_approved) and pd.notna(max_approved)):
+        alt_min = df.get("requested_date", pd.Series([pd.NaT])).min() if "requested_date" in df.columns else pd.NaT
+        alt_max = df.get("requested_date", pd.Series([pd.NaT])).max() if "requested_date" in df.columns else pd.NaT
+        created_min = df.get("created_at", pd.Series([pd.NaT])).min() if "created_at" in df.columns else pd.NaT
+        created_max = df.get("created_at", pd.Series([pd.NaT])).max() if "created_at" in df.columns else pd.NaT
+        # choose the broadest available window
+        candidates = [d for d in (min_approved, alt_min, created_min) if pd.notna(d)]
+        min_window = min(candidates) if candidates else None
+        candidates_max = [d for d in (max_approved, alt_max, created_max) if pd.notna(d)]
+        max_window = max(candidates_max) if candidates_max else None
+    else:
+        min_window = min_approved
+        max_window = max_approved
+
+    if min_window is not None and max_window is not None:
+        pn_search_start = min_window - timedelta(days=1)
+        pn_search_end = max_window + timedelta(days=1)
+        inbounds = fetch_parcelninja_inbounds(store_key, pn_search_start, pn_search_end)
         lookup: Dict[tuple, str] = {}
         for ib in inbounds:
             try:
@@ -1129,14 +1146,54 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
                     key = (cd, recipient.lower().strip())
                     if key not in lookup:
                         lookup[key] = client_id
+                    # also store a first-name/token keyed entry to allow looser matching
+                    recipient_first = recipient.lower().strip().split(" ")[0] if recipient else ""
+                    if recipient_first:
+                        key2 = (cd, recipient_first)
+                        if key2 not in lookup:
+                            lookup[key2] = client_id
             except Exception:
                 continue
 
         def find_client_id(row):
-            if pd.notna(row["approved_date"]) and pd.notna(row["customer_name"]):
-                cd = row["approved_date"].date()
+            # Use approved_date where available, otherwise fallback to requested_date or created_at
+            date_to_use = None
+            if pd.notna(row.get("approved_date")):
+                date_to_use = row.get("approved_date")
+            elif pd.notna(row.get("requested_date")):
+                date_to_use = row.get("requested_date")
+            elif pd.notna(row.get("created_at")):
+                date_to_use = row.get("created_at")
+            if date_to_use is not None and pd.notna(date_to_use) and pd.notna(row.get("customer_name")):
+                try:
+                    cd = date_to_use.date()
+                except Exception:
+                    return "-"
                 norm = str(row["customer_name"]).lower().strip().split(" ")[0]
-                return lookup.get((cd, norm), "-")
+                full_name = str(row["customer_name"]).lower().strip()
+                # Try exact token match on the same date
+                val = lookup.get((cd, norm)) or lookup.get((cd, full_name))
+                if val:
+                    return val
+                # Also try neighboring dates (±1 day) to tolerate timezone/create-date differences
+                for delta in (timedelta(days=-1), timedelta(days=1)):
+                    try:
+                        kdate = (date_to_use + delta).date()
+                    except Exception:
+                        continue
+                    val = lookup.get((kdate, norm)) or lookup.get((kdate, full_name))
+                    if val:
+                        return val
+                # Finally, fall back to looser substring matching against stored recipients for the same date and neighbors
+                for d_offset in (0, -1, 1):
+                    try:
+                        kdate = (date_to_use + timedelta(days=d_offset)).date()
+                    except Exception:
+                        continue
+                    for (lk_date, lk_rec), cid in lookup.items():
+                        if lk_date == kdate and norm and norm in (lk_rec or ""):
+                            return cid
+                return "-"
             return "-"
 
         df["client_id"] = df.apply(find_client_id, axis=1)
@@ -1148,11 +1205,11 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
     try:
         non_blank_client = df["client_id"].astype(str).str.strip().replace("", "-")
         has_client = non_blank_client.ne("-")
-        if has_client.any() and pd.notna(min_approved) and pd.notna(max_approved):
+        if has_client.any() and (min_window is not None and max_window is not None):
             status_map = fetch_pn_latest_status_by_client(
                 store_key,
-                min_approved - timedelta(days=7),
-                max_approved + timedelta(days=7),
+                (min_window - timedelta(days=7)) if hasattr(min_window, 'date') else (min_window - timedelta(days=7)),
+                (max_window + timedelta(days=7)) if hasattr(max_window, 'date') else (max_window + timedelta(days=7)),
             )
             if status_map:
                 df.loc[has_client, "inbound_status"] = non_blank_client[has_client].map(
