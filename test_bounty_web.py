@@ -2130,9 +2130,45 @@ def render_consolidated_tab():
             with st.spinner("Incrementally syncing all stores..."):
                 for sk in STORE_CONFIG:
                     perform_incremental_sync(sk)
-            
-            fetch_and_cache_store_data.clear()
-            append_ops_log("Incremental sync for all stores completed. Main cache cleared for next reload.")
+                # Clear the cached full-fetch function so any subsequent full reload uses fresh data
+                fetch_and_cache_store_data.clear()
+                # Update a global last-sync timestamp so the UI shows the latest activity
+                st.session_state["last_sync_time"] = datetime.now(timezone.utc)
+
+                # Invalidate and precompute enriched frames so consolidated view refreshes immediately
+                for sk in STORE_CONFIG:
+                    try:
+                        enr_key = f"rma_df_enriched_{sk}"
+                        st.session_state[enr_key] = None
+                        # Precompute enriched dataframe (may be cached) to ensure counts update
+                        st.session_state[enr_key] = get_enriched_store_df(sk)
+                    except Exception as e:
+                        logger.warning(f"Precompute enriched for {sk} failed: {e}")
+
+                # Build a compact per-store summary of key counts to show to the user
+                try:
+                    summary_rows: List[dict] = []
+                    for sk, scfg in STORE_CONFIG.items():
+                        enr = get_enriched_store_df(sk)
+                        counts = compute_counts(enr) if enr is not None else {}
+                        summary_rows.append({
+                            "Store": scfg.get("display_name", sk),
+                            "Pending": counts.get("Pending", 0),
+                            "Approved": counts.get("Approved", 0),
+                            "Received": counts.get("Received", 0),
+                            "Total Open": counts.get("Total Open", 0),
+                        })
+                    summary_df = pd.DataFrame(summary_rows)
+                    # Show compact table inline
+                    st.markdown("**Sync Summary (per store)**")
+                    st.dataframe(summary_df, width='stretch', hide_index=True)
+                    # persist last summary for diagnostics
+                    st.session_state["last_sync_summary"] = summary_df.to_dict(orient="records")
+                except Exception as e:
+                    logger.warning(f"Failed to build sync summary: {e}")
+
+                append_ops_log("Incremental sync for all stores completed. Main cache cleared and consolidated view refreshed.")
+                st.success("Incremental sync complete — consolidated view refreshed.")
             st.rerun()
 
     # Ensure raw data is loaded for all stores sequentially first, as fetch_and_cache_store_data uses st.progress
