@@ -1,10 +1,27 @@
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-*.egg-info/
-.pytest_cache/
-.venv/
+# Secrets and environment configurations
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
 
-levis_cache.db
+# Python caching and testing artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.htmlcov/
+htmlcov/
+venv/
+.venv/
+env/
+
+# System noise
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# IDE configurations
+.vscode/*
+!.vscode/settings.json
+.idea/
