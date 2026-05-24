@@ -1169,8 +1169,9 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
                     cd = date_to_use.date()
                 except Exception:
                     return "-"
-                norm = str(row["customer_name"]).lower().strip().split(" ")[0]
-                full_name = str(row["customer_name"]).lower().strip()
+                customer_name = str(row.get("customer_name") or "").lower().strip()
+                norm = customer_name.split(" ")[0] if customer_name else ""
+                full_name = customer_name
                 # Try exact token match on the same date
                 val = lookup.get((cd, norm)) or lookup.get((cd, full_name))
                 if val:
@@ -1213,10 +1214,10 @@ def enrich_rma_dataframe(df: pd.DataFrame, store_key: str) -> pd.DataFrame:
             )
             if status_map:
                 df.loc[has_client, "inbound_status"] = non_blank_client[has_client].map(
-                    lambda c: (status_map.get(c) or {}).get("inbound_status", "-")
+                    lambda c: (status_map.get(str(c)) or {}).get("inbound_status", "-") if pd.notna(c) else "-"
                 )
                 df.loc[has_client, "inbound_update_date"] = non_blank_client[has_client].map(
-                    lambda c: (status_map.get(c) or {}).get("inbound_update_date", "-")
+                    lambda c: (status_map.get(str(c)) or {}).get("inbound_update_date", "-") if pd.notna(c) else "-"
                 )
     except Exception as e:
         logger.warning(f"[PN Inbound Status Map] {store_key}: {e}")
@@ -2211,14 +2212,18 @@ def render_consolidated_tab():
         st.altair_chart(chart, use_container_width=True, on_select='rerun', key='rma_requests_chart')
 
         # Show dialog on selection
-        if st.session_state.get('rma_requests_chart') and st.session_state.rma_requests_chart.get('date_selection'):
-             selection_value = st.session_state.rma_requests_chart['date_selection'].get('request_date_only')
-             if selection_value:
-                # The value is a timestamp in milliseconds. Convert it.
-                selected_date = pd.to_datetime(selection_value[0], unit='ms').date()
-                if 'Store' not in df_all.columns:
-                    df_all['Store'] = df_all['store_key'].map(lambda x: STORE_CONFIG.get(x, {}).get('display_name', x))
-                show_rmas_for_date_dialog(df_all, selected_date)
+        if st.session_state.get('rma_requests_chart'):
+            date_selection = st.session_state.rma_requests_chart.get('date_selection')
+            if isinstance(date_selection, dict):
+                selection_value = date_selection.get('request_date_only')
+                if selection_value:
+                    # The value is a timestamp in milliseconds. Convert it.
+                    selected_date = pd.to_datetime(selection_value[0], unit='ms').date()
+                    if 'Store' not in df_all.columns:
+                        df_all['Store'] = df_all['store_key'].map(
+                            lambda x: STORE_CONFIG.get(str(x), {}).get('display_name', str(x))
+                        )
+                    show_rmas_for_date_dialog(df_all, selected_date)
 
     # Re-introduce summary table with timestamps
     st.markdown('<div class="section-label">🏢 Store Sync Status</div>', unsafe_allow_html=True)
