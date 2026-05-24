@@ -2340,9 +2340,16 @@ def render_consolidated_tab():
     for c in display_cols:
         if c not in disp.columns:
             disp[c] = "-"
-    disp["RMA ID"] = disp["RMA ID"].apply(
-        lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-"
-    )
+
+    def normalize_rma_id_value(value: Any) -> str:
+        if value is None:
+            return "-"
+        text = str(value)
+        if "rmaid=" in text:
+            return text.split("rmaid=")[-1]
+        return text if text != "" else "-"
+
+    disp["RMA ID"] = disp["RMA ID"].apply(normalize_rma_id_value)
     disp["Tracking Number"] = disp["Tracking Number"].apply(lambda x: str(x) if x not in (None, "") else "-")
 
     selection = st.dataframe(
