@@ -14,6 +14,10 @@ from packaging import version
 from datetime import datetime, timedelta, timezone
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+# Explicit display timezone for dashboard timestamps
+DISPLAY_TZ = timezone(timedelta(hours=2))
+DISPLAY_TZ_NAME = "GMT+2"
 from urllib.parse import parse_qs, unquote, urlparse
 import concurrent.futures
 from typing import Optional, Tuple, Dict, Set, Union, Any, Mapping, List, Literal
@@ -185,10 +189,12 @@ def safe_parse_date_iso(s: Optional[str]) -> Optional[datetime]:
 
 
 def format_date(dt: Optional[datetime], fmt: str = "%Y-%m-%d %H:%M") -> str:
-    """Safely format a datetime, returning '-' if None."""
+    """Safely format a datetime for display in the dashboard timezone."""
     if not dt:
         return "-"
-    return dt.strftime(fmt)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(DISPLAY_TZ).strftime(fmt)
 
 
 def format_recent_sync_detail() -> str:
@@ -811,7 +817,7 @@ def run_update_sequence(rma_id: str, new_tracking_number: str):
 
         # --- STEP 3: COMMENT ---
         append_ops_log(f"API Call: POST /rma/{rma_id}/comment")
-        ts_comment = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        ts_comment = datetime.now(timezone.utc).astimezone(DISPLAY_TZ).strftime("%Y-%m-%d %H:%M") + f" {DISPLAY_TZ_NAME}"
         comment_html = f"<b>Tracking Updated — {ts_comment}</b><br>Prev: {old_tracking}<br>New: {new_tracking_number}<br>Carrier: CourierGuy"
         
         comment_success = post_rma_comment(MY_API_KEY, STORE_URL, rma_id, comment_html)
@@ -1350,6 +1356,10 @@ def perform_sync(full: bool = False, rerun: bool = True):
 
     set_last_sync(datetime.now(timezone.utc))
     load_open_rmas.clear()
+    if "rma_df" in st.session_state:
+        st.session_state.rma_df = None
+    st.session_state.pn_sync_prefetched_inbounds = None
+    st.session_state.pn_sync_prefetched_inbounds_range = None
     status_message.success("✅ Sync Complete!")
 
     if rerun:
@@ -1770,6 +1780,10 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         logger.info("ParcelNinja inbounds fetched once for enrichment: %s", len(inbounds))
 
         # Create a lookup to find a client_id based on customer name and date
+        def normalize_name(text: str) -> str:
+            cleaned = re.sub(r'[^a-z0-9]+', ' ', text.lower()).strip()
+            return cleaned
+
         inbounds_lookup = {}
         for inbound in inbounds:
             try:
@@ -1780,22 +1794,56 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 if create_date < lookup_window_start.date() or create_date > lookup_window_end.date():
                     continue
                 recipient = (inbound.get("pickupInfo") or {}).get("recipient") or ""
-                client_id = inbound.get("clientId", "")
+                client_id = str(inbound.get("clientId", "") or "").strip()
                 if recipient and client_id:
-                    normalized_recipient = recipient.lower().strip()
-                    if (create_date, normalized_recipient) not in inbounds_lookup:
+                    normalized_recipient = normalize_name(recipient)
+                    if normalized_recipient and (create_date, normalized_recipient) not in inbounds_lookup:
                         inbounds_lookup[(create_date, normalized_recipient)] = client_id
             except (ValueError, TypeError):
                 continue
 
-        def find_client_id(row):
-            if pd.notna(row["approved_date"]) and pd.notna(row["customer_name"]):
-                approved_date = row["approved_date"].date()
-                # Match Parcelninja recipient matching used in bounty dashboard
-                normalized_customer_name = str(row["customer_name"]).lower().strip().split(" ")[0]
+        token_to_client_ids: Dict[str, Set[str]] = {}
+        client_id_to_recipients: Dict[str, List[str]] = {}
+        for (create_date, normalized_recipient), client_id in inbounds_lookup.items():
+            if not client_id:
+                continue
+            client_id_to_recipients.setdefault(client_id, []).append(normalized_recipient)
+            for token in normalized_recipient.split():
+                token_to_client_ids.setdefault(token, set()).add(client_id)
 
-                # Look for a match in the lookup
-                return inbounds_lookup.get((approved_date, normalized_customer_name), "-")
+        def find_client_id(row):
+            if pd.isna(row["approved_date"]):
+                return "-"
+
+            approved_date = row["approved_date"].date()
+            customer_name = str(row["customer_name"]).strip()
+            if not customer_name or customer_name == "-":
+                customer_name = str(row.get("order_name", "")).strip()
+            if not customer_name or customer_name == "-":
+                return "-"
+
+            normalized_customer_name = normalize_name(customer_name)
+            if not normalized_customer_name:
+                return "-"
+
+            # Exact date + full normalized name match
+            if (approved_date, normalized_customer_name) in inbounds_lookup:
+                return inbounds_lookup[(approved_date, normalized_customer_name)]
+
+            tokens = normalized_customer_name.split()
+            candidate_client_ids: Set[str] = set()
+            for token in tokens:
+                candidate_client_ids |= token_to_client_ids.get(token, set())
+
+            if len(candidate_client_ids) == 1:
+                return next(iter(candidate_client_ids))
+
+            # Fallback substring matching on normalized recipients
+            for client_id, recipients in client_id_to_recipients.items():
+                for recipient in recipients:
+                    if normalized_customer_name in recipient or recipient in normalized_customer_name:
+                        return client_id
+
             return "-"
 
         df["client_id"] = df.apply(find_client_id, axis=1)
@@ -1832,8 +1880,8 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 )
                 update_sync_status("Enriching with ParcelNinja", "Applying inbound statuses...", is_busy=True)
                 # Map the statuses back to the dataframe
-                df.loc[has_client_id, "inbound_status"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_status", "-"))
-                df.loc[has_client_id, "inbound_update_date"] = df.loc[has_client_id, "client_id"].map(lambda c: (status_map.get(c) or {}).get("inbound_update_date", "-"))
+                df.loc[has_client_id, "inbound_status"] = df.loc[has_client_id, "client_id"].astype(str).map(lambda c: (status_map.get(str(c)) or {}).get("inbound_status", "-"))
+                df.loc[has_client_id, "inbound_update_date"] = df.loc[has_client_id, "client_id"].astype(str).map(lambda c: (status_map.get(str(c)) or {}).get("inbound_update_date", "-"))
             else:
                 update_sync_status("Enriching with ParcelNinja", "Applying inbound statuses...", is_busy=True)
         else:
@@ -1911,7 +1959,7 @@ def append_ops_log(message: str):
     phase_suffix = f" | phase={sync_phase}"
     if sync_detail:
         phase_suffix += f" ({sync_detail})"
-    timestamp = datetime.now().strftime("%Y-%m-d %H:%M:%S")
+    timestamp = datetime.now(timezone.utc).astimezone(DISPLAY_TZ).strftime("%Y-%m-%d %H:%M:%S") + f" {DISPLAY_TZ_NAME}"
     st.session_state.ops_log.append(f"[{timestamp}] {message}{phase_suffix}")
 
 
@@ -2145,16 +2193,16 @@ def inject_custom_css():
     st.markdown(
         """
         <style>
-        /* Top header with Night-Blue/Sapphire-Red gradient and more sparkles */
+        /* Top header with softer sapphire gradient and less heavy contrast */
         .main-header {
             background: linear-gradient(90deg,
-                #0A1931 0%, /* Night Blue */
-                #0077FF 100%); /* Sparkly Blue */
+                #132f63 0%, /* Soft Navy */
+                #5fa6ff 100%); /* Light Sapphire */
             padding: 20px;
             text-align: center;
             border-radius: 10px;
             margin-bottom: 10px;
-            box-shadow: 0 0 20px rgba(10, 25, 49, 0.7), 0 0 25px rgba(0, 119, 255, 0.6);
+            box-shadow: 0 0 18px rgba(22, 48, 89, 0.35), 0 0 25px rgba(95, 166, 255, 0.25);
             position: relative;
             overflow: hidden;
         }
@@ -2186,44 +2234,44 @@ def inject_custom_css():
         
         /* Connection status bar */
         .connection-status {
-            background: rgba(20, 20, 20, 0.9);
-            border: 1px solid rgba(100, 100, 100, 0.3);
+            background: rgba(32, 42, 62, 0.88);
+            border: 1px solid rgba(145, 185, 235, 0.25);
             border-radius: 8px;
             padding: 10px;
             text-align: center;
             margin-bottom: 20px;
-            color: #00ff00;
+            color: #c8ecff;
             font-size: 14px;
         }
         
         /* Red neon power button */
         .power-btn {
-            background-color: rgba(255, 0, 0, 0.2);
-            border: 2px solid #ff0000;
+            background-color: rgba(255, 75, 75, 0.14);
+            border: 2px solid #ff7a7a;
             border-radius: 8px;
             padding: 10px;
-            color: #ff0000;
+            color: #ff9c9c;
             font-weight: bold;
-            box-shadow: 0 0 15px rgba(255, 0, 0, 0.6);
+            box-shadow: 0 0 12px rgba(255, 122, 122, 0.32);
             cursor: pointer;
             transition: all 0.3s;
         }
         
         .power-btn:hover {
-            background-color: rgba(255, 0, 0, 0.4);
-            box-shadow: 0 0 25px rgba(255, 0, 0, 0.9);
+            background-color: rgba(255, 102, 102, 0.28);
+            box-shadow: 0 0 20px rgba(255, 122, 122, 0.5);
         }
         
         /* Metric cards */
         .metric-card {
-            --card-accent: #3a8dff;
-            --count-color: #7bd6ff;
-            background: linear-gradient(145deg, rgba(22, 32, 50, 0.95), rgba(40, 60, 90, 0.88));
-            border: 1px solid color-mix(in srgb, var(--card-accent) 55%, #ffffff 20%);
+            --card-accent: #4caeff;
+            --count-color: #b9e7ff;
+            background: linear-gradient(145deg, rgba(28, 42, 66, 0.92), rgba(44, 68, 104, 0.90));
+            border: 1px solid color-mix(in srgb, var(--card-accent) 50%, #ffffff 30%);
             border-radius: 10px;
             padding: 15px;
             text-align: center;
-            box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+            box-shadow: 0 6px 14px rgba(0, 0, 0, 0.24);
             transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
             cursor: pointer;
             margin-bottom: 10px;
@@ -2231,14 +2279,14 @@ def inject_custom_css():
 
         .metric-card:hover {
             transform: translateY(-2px);
-            box-shadow: 0 10px 18px rgba(0, 0, 0, 0.42);
-            border-color: color-mix(in srgb, var(--card-accent) 70%, #ffffff 20%);
+            box-shadow: 0 10px 18px rgba(0, 0, 0, 0.30);
+            border-color: color-mix(in srgb, var(--card-accent) 70%, #ffffff 30%);
         }
         
         .metric-card.selected {
-            border: 2px solid #ffffff;
-            box-shadow: 0 0 0 2px var(--card-accent), 0 0 22px color-mix(in srgb, var(--card-accent) 55%, transparent);
-            background: linear-gradient(145deg, rgba(28, 42, 66, 0.98), rgba(56, 82, 124, 0.9));
+            border: 2px solid rgba(255, 255, 255, 0.85);
+            box-shadow: 0 0 0 2px var(--card-accent), 0 0 20px color-mix(in srgb, var(--card-accent) 50%, transparent);
+            background: linear-gradient(145deg, rgba(36, 56, 90, 0.96), rgba(76, 112, 162, 0.92));
         }
         
         .metric-card .count {
@@ -2251,13 +2299,13 @@ def inject_custom_css():
         
         .metric-card .label {
             font-size: 14px;
-            color: #aaaaaa;
+            color: #c5d4eb;
             text-transform: uppercase;
         }
         
         .metric-card .updated {
             font-size: 11px;
-            color: #666666;
+            color: #8fa7c3;
             margin-top: 5px;
         }
         
@@ -2271,14 +2319,14 @@ def inject_custom_css():
         }
 
         .metric-filter-toggle [data-testid="stCheckbox"] {
-            border: 1px solid rgba(175, 188, 214, 0.45);
+            border: 1px solid rgba(165, 190, 229, 0.45);
             border-radius: 8px;
             padding: 6px 8px;
-            background: rgba(18, 24, 36, 0.82);
+            background: rgba(22, 34, 54, 0.82);
         }
 
         .metric-filter-toggle [data-testid="stCheckbox"] label {
-            color: #f1f5fb;
+            color: #e7eff9;
             font-size: 12px;
             font-weight: 600;
         }
@@ -2293,8 +2341,8 @@ def inject_custom_css():
             display: flex;
             justify-content: space-around;
             align-items: center;
-            background: rgba(20, 20, 20, 0.8);
-            border: 1px solid rgba(80, 80, 80, 0.5);
+            background: rgba(24, 40, 62, 0.86);
+            border: 1px solid rgba(104, 155, 215, 0.20);
             border-radius: 8px;
             padding: 10px;
             margin-top: 10px;
@@ -2308,40 +2356,40 @@ def inject_custom_css():
         .perf-metric .value {
             font-size: 18px;
             font-weight: bold;
-            color: #00ccff;
+            color: #6bd7ff;
         }
         
         .perf-metric .label {
             font-size: 11px;
-            color: #888888;
+            color: #b2c6d9;
             text-transform: uppercase;
         }
         
         /* Activity log terminal style */
         .activity-log {
-            background-color: #0a0a0a;
-            color: #00ff00;
+            background-color: #071622;
+            color: #8ee8ff;
             padding: 15px;
             border-radius: 8px;
             font-family: "Courier New", monospace;
             font-size: 12px;
             max-height: 300px;
             overflow-y: auto;
-            border: 1px solid #00ff00;
-            box-shadow: 0 0 10px rgba(0, 255, 0, 0.3);
+            border: 1px solid rgba(94, 194, 255, 0.35);
+            box-shadow: 0 0 10px rgba(15, 142, 210, 0.22);
         }
         
         /* API Details panel */
         .api-panel {
-            background: rgba(30, 30, 30, 0.9);
-            border: 1px solid rgba(100, 100, 100, 0.5);
+            background: rgba(26, 34, 52, 0.94);
+            border: 1px solid rgba(100, 170, 230, 0.22);
             border-radius: 10px;
             padding: 15px;
             margin-bottom: 15px;
         }
         
         .api-panel h3 {
-            color: #00ccff;
+            color: #8ed8ff;
             margin-bottom: 10px;
             font-size: 16px;
         }
@@ -2349,18 +2397,18 @@ def inject_custom_css():
         .api-setting {
             margin-bottom: 10px;
             padding: 8px;
-            background: rgba(40, 40, 40, 0.6);
+            background: rgba(30, 42, 62, 0.74);
             border-radius: 5px;
         }
         
         .api-setting-label {
-            color: #aaaaaa;
+            color: #c0d4ea;
             font-size: 12px;
             margin-bottom: 3px;
         }
         
         .api-setting-value {
-            color: #00ff00;
+            color: #93e1ff;
             font-weight: bold;
             font-size: 14px;
         }
@@ -2374,22 +2422,22 @@ def inject_custom_css():
         
         .rows-count {
             font-size: 14px;
-            color: #cccccc;
+            color: #d2dbe5;
             margin-bottom: 10px;
         }
         
         .rows-count .value {
             font-weight: bold;
-            color: #00ff00;
+            color: #95e1ff;
         }
         
         .sync-time-bar {
-            background: rgba(20, 20, 20, 0.9);
-            border: 1px solid rgba(60, 60, 60, 0.5);
+            background: rgba(26, 38, 58, 0.92);
+            border: 1px solid rgba(100, 140, 190, 0.22);
             border-radius: 5px;
             padding: 8px;
             text-align: center;
-            color: #aaaaaa;
+            color: #b8c6da;
             font-size: 12px;
             margin-top: 10px;
         }
@@ -2445,18 +2493,18 @@ def inject_custom_css():
             width: 2rem !important;
             height: 2rem !important;
             border-radius: 999px !important;
-            background: rgba(7, 18, 38, 0.94) !important;
-            border: 1px solid rgba(225, 236, 255, 0.85) !important;
-            box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 10px rgba(123, 214, 255, 0.45) !important;
+            background: rgba(18, 36, 64, 0.95) !important;
+            border: 1px solid rgba(225, 236, 255, 0.62) !important;
+            box-shadow: 0 0 0 2px rgba(10, 28, 55, 0.30), 0 0 10px rgba(123, 214, 255, 0.28) !important;
         }
 
         [data-testid="stSidebarCollapseButton"] button,
         [data-testid="stExpandSidebarButton"] {
             color: #ffffff !important;
-            background: rgba(7, 18, 38, 0.94) !important;
-            border: 1px solid rgba(225, 236, 255, 0.85) !important;
+            background: rgba(15, 28, 52, 0.94) !important;
+            border: 1px solid rgba(225, 236, 255, 0.72) !important;
             border-radius: 999px !important;
-            box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 10px rgba(123, 214, 255, 0.45) !important;
+            box-shadow: 0 0 0 2px rgba(10, 24, 46, 0.30), 0 0 10px rgba(123, 214, 255, 0.30) !important;
             width: 2rem !important;
             height: 2rem !important;
             min-width: 2rem !important;
@@ -2669,7 +2717,7 @@ def main():
         unsafe_allow_html=True
     )
     
-    page_access_time = datetime.now()
+    page_access_time = datetime.now(timezone.utc)
     st.session_state["last_page_access_time"] = page_access_time
 
     # Connection status bar
@@ -2752,6 +2800,8 @@ def main():
                 with st.spinner("Clearing cache and refreshing data..."):
                     st.cache_data.clear()
                     st.session_state.rma_df = None
+                    st.session_state.pn_sync_prefetched_inbounds = None
+                    st.session_state.pn_sync_prefetched_inbounds_range = None
                     append_ops_log("Cache cleared. Fetching fresh data.")
                 st.success("Cache cleared! Data will refresh.")
             finally:
@@ -2765,6 +2815,9 @@ def main():
             try:
                 with st.spinner("Syncing pending RMAs..."):
                     st.cache_data.clear()
+                    st.session_state.rma_df = None
+                    st.session_state.pn_sync_prefetched_inbounds = None
+                    st.session_state.pn_sync_prefetched_inbounds_range = None
             finally:
                 st.session_state.is_busy = False
                 update_sync_status("Idle", format_recent_sync_detail(), is_busy=False)
@@ -2777,6 +2830,9 @@ def main():
                 with st.spinner("Syncing RMA updates..."):
                     # This will trigger an incremental sync in fetch_and_cache_data
                     st.cache_data.clear() # For simplicity, clearing cache forces a check. A more advanced version would pass a flag.
+                    st.session_state.rma_df = None
+                    st.session_state.pn_sync_prefetched_inbounds = None
+                    st.session_state.pn_sync_prefetched_inbounds_range = None
             finally:
                 st.session_state.is_busy = False
                 update_sync_status("Idle", format_recent_sync_detail(), is_busy=False)
@@ -3415,7 +3471,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     
     last_sync_time = st.session_state.get("last_sync_time")
     last_sync_display = (
-        last_sync_time.strftime("%Y-%m-%d %H:%M:%S")
+        format_date(last_sync_time, "%Y-%m-%d %H:%M:%S") + f" {DISPLAY_TZ_NAME}"
         if last_sync_time
         else "Never"
     )

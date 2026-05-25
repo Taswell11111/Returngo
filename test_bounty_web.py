@@ -1449,22 +1449,22 @@ def inject_css(accent: str, accent_dark: str, dark_mode: bool = True):
 
     if dark_mode:
         root_vars = f""":root {{
-    /* Softer, modern dark palette */
-    --bg:        #0f1724;   /* slightly softened background */
-    --bg2:       #0f1a2b;   /* sidebar / panels */
-    --bg3:       #111826;   /* cards and surfaces */
-    --border:    #223144;   /* subtle borders */
-    --border2:   #2b3b4f;   /* secondary border */
-    --text:      #E6EEF6;   /* softer white */
-    --muted:     #9aa6b2;   /* calmer muted */
-    --dim:       #7b8a99;   /* dim text */
+    /* Crisp dark palette with softer contrast */
+    --bg:        #15243d;   /* less heavy page background */
+    --bg2:       #1d3452;   /* sidebar / panels */
+    --bg3:       #213b5f;   /* cards and surfaces */
+    --border:    #2f5179;   /* softer border */
+    --border2:   #41688f;   /* secondary border */
+    --text:      #e8eef6;   /* softer white */
+    --muted:     #a5b5cb;   /* calmer muted */
+    --dim:       #8c9eb5;   /* dim text */
     --accent:    {accent};
     --accent-dk: {accent_dark};
-    --green:     #28a745;
-    --amber:     #ffc107;
-    --red:       #dc3545;
-    --purple:    #6f42c1;
-    --blue:      #007bff;
+    --green:     #3cb371;
+    --amber:     #f9c44f;
+    --red:       #ef5f6a;
+    --purple:    #7f5cff;
+    --blue:      #4f8cff;
     --font:      'Barlow', sans-serif;
     --font-cond: 'Barlow Condensed', sans-serif;
     --mono:      'IBM Plex Mono', monospace;
