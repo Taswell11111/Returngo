@@ -36,6 +36,10 @@ import warnings
 import concurrent.futures
 import altair as alt
 
+# Dashboard display timezone (explicit GMT+2 as requested)
+DISPLAY_TZ = timezone(timedelta(hours=2))
+DISPLAY_TZ_NAME = "GMT+2"
+
 
 # ─────────────────────────────────────────────
 # LOGGING
@@ -564,7 +568,7 @@ def run_update_sequence(store_key: str, rma_id: str, new_tracking_number: str):
 
         # --- STEP 3: COMMENT ---
         append_ops_log(f"API Call: POST /rma/{rma_id}/comment")
-        ts_comment = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        ts_comment = datetime.now(timezone.utc).astimezone(DISPLAY_TZ).strftime("%Y-%m-%d %H:%M") + f" {DISPLAY_TZ_NAME}"
         comment_html = f"<b>Tracking Updated — {ts_comment}</b><br>Prev: {old_tracking}<br>New: {new_tracking_number}<br>Carrier: CourierGuy"
         
         comment_success = post_rma_comment(store_key, rma_id, comment_html)
@@ -1942,8 +1946,16 @@ def render_data_table(display_df: pd.DataFrame, display_cols: list, store_key: s
             pass
 
     last = st.session_state.get("last_sync_time")
+    if last:
+        try:
+            last_local = last.astimezone(DISPLAY_TZ)
+            last_display = last_local.strftime("%Y-%m-%d %H:%M:%S") + f" {DISPLAY_TZ_NAME}"
+        except Exception:
+            last_display = last.strftime("%Y-%m-%d %H:%M:%S UTC")
+    else:
+        last_display = "Never"
     st.markdown(
-        f'<div class="sync-time-bar">Last sync: {last.strftime("%Y-%m-%d %H:%M:%S UTC") if last else "Never"}</div>',
+        f'<div class="sync-time-bar">Last sync: {last_display}</div>',
         unsafe_allow_html=True,
     )
 
@@ -2423,7 +2435,10 @@ def render_consolidated_tab():
         if store_key:
             ts = timestamps.get(store_key)
             if ts:
-                return ts.strftime("%Y-%m-%d %H:%M")
+                try:
+                    return ts.astimezone(DISPLAY_TZ).strftime("%Y-%m-%d %H:%M") + f" {DISPLAY_TZ_NAME}"
+                except Exception:
+                    return ts.strftime("%Y-%m-%d %H:%M")
         return "Never"
 
     summary["Last Synced"] = summary["Store"].apply(get_formatted_timestamp)
@@ -2843,12 +2858,12 @@ def main():
     active_workspace = st.session_state.get("active_workspace", "store")
 
     # ── MASTHEAD ─────────────────────────────────
-    now_str = datetime.now().strftime("%d %b %Y  %H:%M")
+    now_str = datetime.now(timezone.utc).astimezone(DISPLAY_TZ).strftime("%d %b %Y  %H:%M")
     masthead_title = "Consolidated View — All Five Brands" if active_workspace == "consolidated" else f'{cfg["display_name"]}'
     st.markdown(
         f'<div class="masthead">'
         f'<div><div class="masthead-brand">{masthead_title}</div>'
-        f'<div class="masthead-sub">Bounty Brands · ReturnGO Ops Dashboard · {now_str} SAST</div></div>'
+        f'<div class="masthead-sub">Bounty Brands · ReturnGO Ops Dashboard · {now_str} {DISPLAY_TZ_NAME}</div></div>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -2999,7 +3014,14 @@ def main():
         render_inbound_tab(store_key)
 
     last = st.session_state.get("last_sync_time")
-    last_str = last.strftime("%Y-%m-%d %H:%M:%S UTC") if last else "Never"
+    if last:
+        try:
+            last_local = last.astimezone(DISPLAY_TZ)
+            last_str = last_local.strftime("%Y-%m-%d %H:%M:%S") + f" {DISPLAY_TZ_NAME}"
+        except Exception:
+            last_str = last.strftime("%Y-%m-%d %H:%M:%S UTC")
+    else:
+        last_str = "Never"
     st.markdown(
         f'<div class="sync-bar">'
         f'<span>🏢 Bounty Brands · ReturnGO + Parcelninja · {cfg["shopify_url"]}</span>'
