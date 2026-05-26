@@ -20,13 +20,14 @@ import pandas as pd
 import time
 import re
 import logging
-import html as html_lib
+import html
 import base64
 import threading
 import pickle
 import warnings
 from pathlib import Path
 from datetime import datetime, date, timedelta, timezone
+from packaging import version
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from dataclasses import dataclass, field
