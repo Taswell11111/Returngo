@@ -11,7 +11,7 @@ import threading
 import html
 import base64
 from packaging import version
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, date, timedelta, timezone
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -515,7 +515,7 @@ def get_last_rma_update(rma_data: dict) -> str:
         plain_text = plain_text[:97] + "..."
     
     if comment_date:
-        formatted_date = comment_date.strftime("%d-%m-%y %H:%M")
+        formatted_date = format_date(comment_date, "%d-%m-%y %H:%M")
         return f"{formatted_date} - {plain_text}"
     
     return plain_text
@@ -784,11 +784,15 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
 
 def run_update_sequence(rma_id: str, new_tracking_number: str):
     try:
+        if not MY_API_KEY:
+            raise Exception("API key is not configured for ReturnGO updates.")
+
+        api_key = MY_API_KEY
         # --- STEP 1: FETCH ---
         append_ops_log(f"Starting update for RMA {rma_id}...")
         append_ops_log(f"API Call: GET /rma/{rma_id}")
 
-        rma_data = get_rma_by_id(MY_API_KEY, STORE_URL, rma_id)
+        rma_data = get_rma_by_id(api_key, STORE_URL, rma_id)
         if not rma_data:
             raise Exception(f"Fetch failed: RMA {rma_id} not found or API error.")
 
@@ -820,7 +824,7 @@ def run_update_sequence(rma_id: str, new_tracking_number: str):
         ts_comment = datetime.now(timezone.utc).astimezone(DISPLAY_TZ).strftime("%Y-%m-%d %H:%M") + f" {DISPLAY_TZ_NAME}"
         comment_html = f"<b>Tracking Updated — {ts_comment}</b><br>Prev: {old_tracking}<br>New: {new_tracking_number}<br>Carrier: CourierGuy"
         
-        comment_success = post_rma_comment(MY_API_KEY, STORE_URL, rma_id, comment_html)
+        comment_success = post_rma_comment(api_key, STORE_URL, rma_id, comment_html)
         
         if comment_success:
             append_ops_log("Timeline comment added to RMA record")
@@ -838,7 +842,7 @@ def run_update_sequence(rma_id: str, new_tracking_number: str):
 
 def _fmt_pn_ts(ts: Optional[str]) -> str:
     dt = _parse_pn_ts(ts)
-    return dt.strftime("%Y-%m-%d %H:%M") if dt else "-"
+    return format_date(dt, "%Y-%m-%d %H:%M") if dt else "-"
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -1812,10 +1816,15 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 token_to_client_ids.setdefault(token, set()).add(client_id)
 
         def find_client_id(row):
-            if pd.isna(row["approved_date"]):
-                return "-"
+            candidate_dates: List[date] = []
+            if pd.notna(row["approved_date"]):
+                candidate_dates.append(row["approved_date"].date())
+            if pd.notna(row["requested_date"]):
+                candidate_dates.append(row["requested_date"].date())
+            created_at = safe_parse_date_iso(safe_get(row.get("json_data", {}), "createdAt") or row.get("created_at"))
+            if created_at:
+                candidate_dates.append(created_at.date())
 
-            approved_date = row["approved_date"].date()
             customer_name = str(row["customer_name"]).strip()
             if not customer_name or customer_name == "-":
                 customer_name = str(row.get("order_name", "")).strip()
@@ -1826,10 +1835,17 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             if not normalized_customer_name:
                 return "-"
 
-            # Exact date + full normalized name match
-            if (approved_date, normalized_customer_name) in inbounds_lookup:
-                return inbounds_lookup[(approved_date, normalized_customer_name)]
+            # Attempt exact date + normalized name matches, with neighbor dates to tolerate offsets.
+            for base_date in candidate_dates:
+                if (base_date, normalized_customer_name) in inbounds_lookup:
+                    return inbounds_lookup[(base_date, normalized_customer_name)]
+                tokens = normalized_customer_name.split()
+                for delta in (timedelta(days=-1), timedelta(days=0), timedelta(days=1)):
+                    key_date = base_date + delta
+                    if (key_date, normalized_customer_name) in inbounds_lookup:
+                        return inbounds_lookup[(key_date, normalized_customer_name)]
 
+            # Token match for exact client IDs
             tokens = normalized_customer_name.split()
             candidate_client_ids: Set[str] = set()
             for token in tokens:
@@ -1838,11 +1854,14 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             if len(candidate_client_ids) == 1:
                 return next(iter(candidate_client_ids))
 
-            # Fallback substring matching on normalized recipients
-            for client_id, recipients in client_id_to_recipients.items():
-                for recipient in recipients:
-                    if normalized_customer_name in recipient or recipient in normalized_customer_name:
-                        return client_id
+            # Looser substring matching on recipients for any nearby date candidate
+            for base_date in candidate_dates:
+                for offset in (-1, 0, 1):
+                    check_date = base_date + timedelta(days=offset)
+                    for client_id, recipients in client_id_to_recipients.items():
+                        for recipient in recipients:
+                            if normalized_customer_name in recipient or recipient in normalized_customer_name:
+                                return client_id
 
             return "-"
 
@@ -2196,13 +2215,13 @@ def inject_custom_css():
         /* Top header with softer sapphire gradient and less heavy contrast */
         .main-header {
             background: linear-gradient(90deg,
-                #132f63 0%, /* Soft Navy */
-                #5fa6ff 100%); /* Light Sapphire */
+                #1f4479 0%, /* Softer Navy */
+                #88b5ff 100%); /* Lighter Sapphire */
             padding: 20px;
             text-align: center;
             border-radius: 10px;
             margin-bottom: 10px;
-            box-shadow: 0 0 18px rgba(22, 48, 89, 0.35), 0 0 25px rgba(95, 166, 255, 0.25);
+            box-shadow: 0 0 14px rgba(31, 57, 104, 0.28), 0 0 18px rgba(136, 181, 255, 0.18);
             position: relative;
             overflow: hidden;
         }
@@ -2234,13 +2253,13 @@ def inject_custom_css():
         
         /* Connection status bar */
         .connection-status {
-            background: rgba(32, 42, 62, 0.88);
-            border: 1px solid rgba(145, 185, 235, 0.25);
+            background: rgba(38, 58, 92, 0.82);
+            border: 1px solid rgba(133, 182, 242, 0.25);
             border-radius: 8px;
             padding: 10px;
             text-align: center;
             margin-bottom: 20px;
-            color: #c8ecff;
+            color: #e2f4ff;
             font-size: 14px;
         }
         
@@ -2264,14 +2283,14 @@ def inject_custom_css():
         
         /* Metric cards */
         .metric-card {
-            --card-accent: #4caeff;
-            --count-color: #b9e7ff;
-            background: linear-gradient(145deg, rgba(28, 42, 66, 0.92), rgba(44, 68, 104, 0.90));
-            border: 1px solid color-mix(in srgb, var(--card-accent) 50%, #ffffff 30%);
+            --card-accent: #73c0ff;
+            --count-color: #d1ecff;
+            background: linear-gradient(145deg, rgba(33, 56, 89, 0.9), rgba(58, 86, 128, 0.92));
+            border: 1px solid rgba(115, 192, 255, 0.25);
             border-radius: 10px;
             padding: 15px;
             text-align: center;
-            box-shadow: 0 6px 14px rgba(0, 0, 0, 0.24);
+            box-shadow: 0 6px 14px rgba(0, 0, 0, 0.18);
             transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
             cursor: pointer;
             margin-bottom: 10px;
@@ -2279,14 +2298,14 @@ def inject_custom_css():
 
         .metric-card:hover {
             transform: translateY(-2px);
-            box-shadow: 0 10px 18px rgba(0, 0, 0, 0.30);
-            border-color: color-mix(in srgb, var(--card-accent) 70%, #ffffff 30%);
+            box-shadow: 0 10px 18px rgba(0, 0, 0, 0.22);
+            border-color: rgba(115, 192, 255, 0.55);
         }
         
         .metric-card.selected {
-            border: 2px solid rgba(255, 255, 255, 0.85);
-            box-shadow: 0 0 0 2px var(--card-accent), 0 0 20px color-mix(in srgb, var(--card-accent) 50%, transparent);
-            background: linear-gradient(145deg, rgba(36, 56, 90, 0.96), rgba(76, 112, 162, 0.92));
+            border: 2px solid rgba(193, 228, 255, 0.9);
+            box-shadow: 0 0 0 2px rgba(115, 192, 255, 0.22), 0 0 16px rgba(115, 192, 255, 0.18);
+            background: linear-gradient(145deg, rgba(40, 62, 98, 0.96), rgba(85, 125, 170, 0.92));
         }
         
         .metric-card .count {

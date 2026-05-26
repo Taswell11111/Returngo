@@ -226,7 +226,9 @@ def safe_parse_date_iso(s: Optional[str]) -> Optional[datetime]:
 def format_date(dt: Optional[datetime], fmt: str = "%Y-%m-%d %H:%M") -> str:
     if not dt:
         return "-"
-    return dt.strftime(fmt)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(DISPLAY_TZ).strftime(fmt)
 
 
 def compute_days_since(from_date: Optional[datetime]) -> int:
@@ -292,7 +294,7 @@ def get_last_rma_update(rma_data: dict) -> str:
     dt = safe_parse_date_iso(latest.get("datetime"))
     raw = re.sub(r"<[^>]+>", "", latest.get("htmlText", ""))
     plain = html_lib.unescape(raw).strip()[:100]
-    prefix = dt.strftime("%d-%m-%y %H:%M") if dt else ""
+    prefix = format_date(dt, "%d-%m-%y %H:%M") if dt else ""
     return f"{prefix} - {plain}" if prefix else plain
 
 
@@ -1449,22 +1451,22 @@ def inject_css(accent: str, accent_dark: str, dark_mode: bool = True):
 
     if dark_mode:
         root_vars = f""":root {{
-    /* Crisp dark palette with softer contrast */
-    --bg:        #15243d;   /* less heavy page background */
-    --bg2:       #1d3452;   /* sidebar / panels */
-    --bg3:       #213b5f;   /* cards and surfaces */
-    --border:    #2f5179;   /* softer border */
-    --border2:   #41688f;   /* secondary border */
-    --text:      #e8eef6;   /* softer white */
-    --muted:     #a5b5cb;   /* calmer muted */
-    --dim:       #8c9eb5;   /* dim text */
+    /* Crisp but lighter dark palette */
+    --bg:        #1b3150;   /* calmer page background */
+    --bg2:       #243f63;   /* sidebar / panels */
+    --bg3:       #2f567c;   /* cards and surfaces */
+    --border:    #3f5f86;   /* softer border */
+    --border2:   #5280a4;   /* secondary border */
+    --text:      #e9f1fb;   /* softer white */
+    --muted:     #9bb1cc;   /* calmer muted */
+    --dim:       #96aebc;   /* dim text */
     --accent:    {accent};
     --accent-dk: {accent_dark};
-    --green:     #3cb371;
-    --amber:     #f9c44f;
-    --red:       #ef5f6a;
-    --purple:    #7f5cff;
-    --blue:      #4f8cff;
+    --green:     #4dc37b;
+    --amber:     #f3c75a;
+    --red:       #f28c8b;
+    --purple:    #8a7eff;
+    --blue:      #5b97ff;
     --font:      'Barlow', sans-serif;
     --font-cond: 'Barlow Condensed', sans-serif;
     --mono:      'IBM Plex Mono', monospace;
