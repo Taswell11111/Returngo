@@ -21,7 +21,6 @@ import re
 import logging
 import html as html_lib
 import base64
-import threading
 import warnings
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -32,14 +31,14 @@ import altair as alt
 from urllib.parse import parse_qs, unquote, urlparse
 
 from returngo_core import (
-    DISPLAY_TZ, DISPLAY_TZ_NAME, ACTIVE_RG_STATUSES, COURIER_STATUS_OPTIONS,
+    DISPLAY_TZ, DISPLAY_TZ_NAME, ACTIVE_RG_STATUSES, COURIER_STATUS_OPTIONS, RG_RPS,
     UserSettings, PerformanceMetrics,
     safe_get, safe_parse_date_iso, format_date, compute_days_since, get_event_date,
     get_received_date, get_credit_date, get_resolution_types, has_tracking_update_comment,
     get_tracking_number_with_indicator, get_last_rma_update, is_resolution_actioned,
     extract_order_name, extract_customer_name, check_for_flagged_comment,
     api_url, returngo_limiter, update_rate_limit_info, get_requests_session, get_pn_session,
-    core_get_rma_by_id, core_post_rma_comment, core_push_tracking_update,
+    get_rma_by_id as core_get_rma_by_id, post_rma_comment as core_post_rma_comment, push_tracking_update as core_push_tracking_update,
     scrape_parcel_ninja_status, get_shipment_status,
     _load_file, _save_file, update_perf_metric,
     _fetch_pn_inbound_events, _parse_pn_ts, _fmt_pn_ts
@@ -135,21 +134,6 @@ def load_user_settings() -> UserSettings:
 def save_user_settings(settings: UserSettings):
     """Save user settings to file."""
     _save_file(USER_SETTINGS_FILE, settings)
-
-def load_performance_metrics() -> PerformanceMetrics:
-    """Load performance metrics from file."""
-    return _load_file(PERFORMANCE_FILE, PerformanceMetrics)
-
-def save_performance_metrics(metrics: PerformanceMetrics):
-    """Save performance metrics to file."""
-    _save_file(PERFORMANCE_FILE, metrics)
-
-
-def persist_performance_metrics(metrics: PerformanceMetrics):
-    """Persist metrics to disk and update session state when available."""
-    save_performance_metrics(metrics)
-    if "performance_metrics" in st.session_state:
-        st.session_state.performance_metrics = metrics
 
 def format_recent_sync_detail() -> str:
     """Builds a user-facing summary of recent sync/update activity."""
@@ -450,7 +434,7 @@ def run_update_sequence(rma_id: str, new_tracking_number: str):
         append_ops_log(f"API Call: PUT /shipment/{shipment_id}")
         
         success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
-        if not success:
+        if not success: # type: ignore
             raise Exception(f"Update failed: {message}")
 
         append_ops_log(f"Tracking updated successfully to {new_tracking_number}")
@@ -641,24 +625,7 @@ def fetch_inbound_events(
         logger.warning(f"Could not convert inbound_id '{inbound_id}' to an integer for API call.")
         return None
 
-    headers = {
-        "Accept": "application/json",
-        "Authorization": _build_parcelninja_auth_header(),
-    }
-
-    url = f"https://storeapi.parcelninja.com/api/v1/inbounds/{inbound_id_int}/events"
-    
-    try:
-        session = _session or requests.Session()
-        response = session.get(url, headers=headers, timeout=timeout)
-        response.raise_for_status()
-        return response.json()
-    except requests.exceptions.HTTPError as http_err:
-        logger.error(f"HTTP error for inbound {inbound_id_int} events: {http_err}")
-        return None
-    except Exception as err:
-        logger.error(f"Error fetching events for inbound {inbound_id_int}: {err}")
-        return None
+    return _fetch_pn_inbound_events(_session or get_pn_session(), {"Authorization": _build_parcelninja_auth_header()}, inbound_id_int)
 
 # ─────────────────────────────────────────────
 # ⑧ DATA FETCHING AND CACHING
@@ -941,6 +908,29 @@ def fetch_and_cache_data() -> pd.DataFrame:
     
     return df
 
+def update_single_rma(rma_id: str) -> bool:
+    """Fetch latest detail for a single RMA and update the in-memory dataframe."""
+    if not rma_id:
+        return False
+
+    latest_detail = get_rma_by_id(str(MY_API_KEY), STORE_URL, rma_id)
+    if not latest_detail:
+        append_ops_log(f"Failed to fetch latest data for RMA {rma_id}.")
+        return False
+
+    existing_df = st.session_state.get("rma_df")
+    if existing_df is None or existing_df.empty:
+        append_ops_log(f"Cannot update RMA {rma_id}: no base data loaded.")
+        return False
+
+    status = safe_get(latest_detail, "rmaSummary.status") or latest_detail.get("status", "")
+
+    if str(status).lower() in {"done", "closed", "resolved"}:
+        st.session_state.rma_df = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)].copy()
+        append_ops_log(f"RMA {rma_id} moved out of open table after status '{status}'.")
+    
+    st.session_state.last_rma_update_time = datetime.now(timezone.utc)
+    return True
 
 @st.cache_data(ttl=3600, show_spinner="Fetching 'Done' RMAs from API...")
 def fetch_recent_done_rmas_for_terminal() -> List[dict]:
@@ -1038,6 +1028,28 @@ def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
     time.sleep(1) # Let user see the "complete" message
     
     return df_to_update
+
+def update_sync_status(phase: str, detail: str = "", is_busy: Optional[bool] = None, log_activity: bool = True):
+    """Update multi-phase sync status in session state and optionally log transitions."""
+    status = st.session_state.get("sync_status", {})
+    previous_phase = status.get("sync_phase")
+    previous_detail = status.get("sync_detail")
+    previous_busy = status.get("is_busy")
+
+    if is_busy is None:
+        is_busy = bool(previous_busy)
+
+    st.session_state.sync_status = {
+        "sync_phase": phase,
+        "sync_detail": detail,
+        "is_busy": is_busy,
+    }
+
+    changed = (phase != previous_phase) or (detail != previous_detail) or (is_busy != previous_busy)
+    if log_activity and changed:
+        suffix = f" — {detail}" if detail else ""
+        append_ops_log(f"Sync phase: {phase}{suffix}")
+
 
 # ─────────────────────────────────────────────
 # ⑨ DATA FRAME ENRICHMENT
@@ -1272,6 +1284,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     continue
                 recipient = (inbound.get("pickupInfo") or {}).get("recipient") or ""
                 client_id = str(inbound.get("clientId", "") or "").strip()
+                client_id = str(inbound.get("clientId", "") or "").strip() # type: ignore
                 if recipient and client_id:
                     normalized_recipient = normalize_name(recipient)
                     if normalized_recipient and (create_date, normalized_recipient) not in inbounds_lookup:
@@ -1289,6 +1302,21 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 token_to_client_ids.setdefault(token, set()).add(client_id)
 
         def find_client_id(row):
+            # 1. Prioritize matching by tracking number
+            try:
+                tn = str(row.get("tracking_number", "") or "").replace(" ↻", "").strip().lower()
+                if tn and tn in tracking_map:
+                    logger.info(f"PN Match for RMA {row['rma_id']}: Found client_id via tracking number '{tn}'.")
+                    return tracking_map[tn]
+                # try a cleaned token
+                tn_clean = re.sub(r'[^a-z0-9\-]', '', tn)
+                if tn_clean and tn_clean in tracking_map:
+                    logger.info(f"PN Match for RMA {row['rma_id']}: Found client_id via cleaned tracking number '{tn_clean}'.")
+                    return tracking_map[tn_clean]
+            except Exception:
+                pass # Fall through to name/date matching
+
+            # 2. Fallback to name/date matching
             candidate_dates: List[date] = []
             if pd.notna(row["approved_date"]):
                 candidate_dates.append(row["approved_date"].date())
@@ -1311,11 +1339,13 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             # Attempt exact date + normalized name matches, with neighbor dates to tolerate offsets.
             for base_date in candidate_dates:
                 if (base_date, normalized_customer_name) in inbounds_lookup:
+                    logger.info(f"PN Match for RMA {row['rma_id']}: Found client_id via exact name/date.")
                     return inbounds_lookup[(base_date, normalized_customer_name)]
                 tokens = normalized_customer_name.split()
                 for delta in (timedelta(days=-1), timedelta(days=0), timedelta(days=1)):
                     key_date = base_date + delta
                     if (key_date, normalized_customer_name) in inbounds_lookup:
+                        logger.info(f"PN Match for RMA {row['rma_id']}: Found client_id via neighbor name/date.")
                         return inbounds_lookup[(key_date, normalized_customer_name)]
 
             # Token match for exact client IDs
@@ -1325,6 +1355,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                 candidate_client_ids |= token_to_client_ids.get(token, set())
 
             if len(candidate_client_ids) == 1:
+                logger.info(f"PN Match for RMA {row['rma_id']}: Found single client_id via token match.")
                 return next(iter(candidate_client_ids))
 
             # Looser substring matching on recipients for any nearby date candidate
@@ -1334,6 +1365,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     for client_id, recipients in client_id_to_recipients.items():
                         for recipient in recipients:
                             if normalized_customer_name in recipient or recipient in normalized_customer_name:
+                                logger.info(f"PN Match for RMA {row['rma_id']}: Found client_id via substring match.")
                                 return client_id
 
             return "-"
@@ -2225,9 +2257,9 @@ def main():
     if "ops_log" not in st.session_state:
         st.session_state.ops_log = []
     if "user_settings" not in st.session_state:
-        st.session_state.user_settings = load_user_settings()
+        st.session_state.user_settings = _load_file(USER_SETTINGS_FILE, UserSettings)
     if "performance_metrics" not in st.session_state:
-        st.session_state.performance_metrics = load_performance_metrics()
+        st.session_state.performance_metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
     if 'rma_df' not in st.session_state:
         st.session_state.rma_df = None
     if "sync_status" not in st.session_state:
@@ -2590,6 +2622,30 @@ def main():
     render_metric_card(metric_cols3[1], "No Tracking", "No Tracking", "No Tracking", "Approved/Received RMAs missing a tracking number.", card_accent="#f59e0b", count_color="#fde68a")
     render_metric_card(metric_cols3[2], "Resolution Actioned", "Resolution Actioned", "Resolution Actioned", "RMAs where a refund or exchange has been processed.", card_accent="#14b8a6", count_color="#99f6e4")
     render_metric_card(metric_cols3[3], "No Resolution Actioned", "No Resolution Actioned", "No Resolution Actioned", "Received RMAs awaiting a resolution action.", card_accent="#ef4444", count_color="#fecaca")
+
+    # Resolution Type Chart
+    st.markdown("---")
+    st.markdown("### 📈 Resolution Analysis")
+    if not df_enriched.empty and "resolution_type" in df_enriched.columns:
+        # Handle comma-separated resolution types by splitting and exploding
+        resolution_counts = df_enriched['resolution_type'].str.split(', ').explode().str.strip()
+        resolution_counts = resolution_counts[resolution_counts != '-'].value_counts().reset_index()
+        resolution_counts.columns = ['Resolution Type', 'Count']
+
+        if not resolution_counts.empty:
+            chart = alt.Chart(resolution_counts).mark_bar(color="#57a6ff").encode(
+                x=alt.X('Count:Q', title='Number of RMAs'),
+                y=alt.Y('Resolution Type:N', title='Resolution Type', sort='-x'), # Sort descending
+                tooltip=[
+                    alt.Tooltip('Resolution Type:N', title='Resolution'),
+                    alt.Tooltip('Count:Q', title='Count')
+                ]
+            ).properties(
+                title="Breakdown of RMA Resolution Types"
+            ).interactive()
+            st.altair_chart(chart, use_container_width=True)
+        else:
+            st.info("No resolution data available to display.")
 
         # Search bar and View All button
     st.markdown("---")
