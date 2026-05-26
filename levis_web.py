@@ -1,79 +1,119 @@
+"""
+Levi's — ReturnGO Ops Dashboard
+================================
+
+Architecture:
+  BASE  → ReturnGO API (RMAs, tracking, comments, resolution)
+  ADD-ON → Parcelninja (inbound cross-ref for clientId + courier tracking scrape)
+
+Store: Levi's (levis-sa.myshopify.com)
+Dashboard Features:
+  • RMA Command Centre: View, filter, update pending/approved RMAs
+  • Inbound Control Centre: Track ParcelNinja shipments, status updates
+"""
+
 import streamlit as st
 import streamlit.components.v1 as components
 import requests
 import json
 import pandas as pd
-import altair as alt
 import time
 import re
 import logging
-import threading
-import html
+import html as html_lib
 import base64
-from packaging import version
+import threading
+import pickle
+import warnings
+from pathlib import Path
 from datetime import datetime, date, timedelta, timezone
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from dataclasses import dataclass, field
+from typing import Optional, Tuple, Dict, Set, Union, Any, Mapping, List, Literal
+import concurrent.futures
+import altair as alt
+from urllib.parse import parse_qs, unquote, urlparse
 
-# Explicit display timezone for dashboard timestamps
+# Dashboard display timezone (explicit GMT+2 as requested)
 DISPLAY_TZ = timezone(timedelta(hours=2))
 DISPLAY_TZ_NAME = "GMT+2"
-from urllib.parse import parse_qs, unquote, urlparse
-import concurrent.futures
-from typing import Optional, Tuple, Dict, Set, Union, Any, Mapping, List, Literal
-from returngo_api import api_url
-from app_classes import UserSettings, PerformanceMetrics
-import pickle
-from pathlib import Path
 
+
+# ─────────────────────────────────────────────
+# LOGGING
+# ─────────────────────────────────────────────
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger(__name__)
-if not logging.getLogger().hasHandlers():
-    logging.basicConfig(
-        level=logging.DEBUG,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
-# Suppress noisy dependency logs
-logging.getLogger('watchdog.observers.inotify_buffer').setLevel(logging.WARNING)
+logging.getLogger("watchdog.observers.inotify_buffer").setLevel(logging.WARNING)
 
 
-# Suppress the "missing ScriptRunContext" warning
-class NoScriptRunContextWarningFilter(logging.Filter):
+class _NoScriptCtxFilter(logging.Filter):
     def filter(self, record):
-        return not record.getMessage().startswith("Thread 'MainThread': missing ScriptRunContext!")
+        return "missing ScriptRunContext" not in record.getMessage()
 
-script_run_context_logger = logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context")
-script_run_context_logger.addFilter(NoScriptRunContextWarningFilter())
 
-# ==========================================
-# 1a. CONFIGURATION
-# ==========================================
+# Suppress the specific pandas FutureWarning from pd.concat
+warnings.filterwarnings(
+    "ignore",
+    message="The behavior of DataFrame concatenation with empty or all-NA entries is deprecated.*",
+    category=FutureWarning,
+)
 
-# Load API secrets
-# Add a retry mechanism to handle potential hot-reload race conditions with secrets.
+logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").addFilter(_NoScriptCtxFilter())
+
+# ─────────────────────────────────────────────
+# INLINED DATACLASSES (replaces app_classes.py)
+# ─────────────────────────────────────────────
+@dataclass
+class UserSettings:
+    table_autosize: bool = False
+    dark_mode: bool = True
+    notifications_enabled: bool = True
+    default_page_size: int = 100
+
+
+@dataclass
+class PerformanceMetrics:
+    api_call_times: list = field(default_factory=list)
+    avg_response_time: float = 0.0
+    last_sync_duration: float = 0.0
+    cache_hit_rate: float = 0.0
+
+
+# ─────────────────────────────────────────────
+# RETURNGO API HELPERS (replaces returngo_api.py)
+# ─────────────────────────────────────────────
+RG_BASE = "https://api.returngo.ai"
+
+
+def api_url(path: str) -> str:
+    return f"{RG_BASE}{path}"
+
+
+# ─────────────────────────────────────────────
+# ① STORE & API CONFIGURATION
+# ─────────────────────────────────────────────
+# Load API secrets from Streamlit secrets
 MY_API_KEY = (
     st.secrets.get("Levis_RETURNGO_API_KEY")
     or st.secrets.get("RETURNGO_API_KEY")
 )
 
 if MY_API_KEY is None:
-    st.error("Application error: Missing 'Levis_RETURNGO_API_KEY', 'RETURNGO_API_KEY_BOUNTY', or 'RETURNGO_API_KEY' in Streamlit secrets.")
-    # For debugging, let's see what secrets are available
+    st.error("Application error: Missing 'Levis_RETURNGO_API_KEY' or 'RETURNGO_API_KEY' in Streamlit secrets.")
     st.write("Available secrets:", list(st.secrets.keys()))
     st.stop()
+
 STORE_URL = "levis-sa.myshopify.com"
 PARCELNINJA_USERNAME = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
 PARCELNINJA_PASSWORD = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
 
-# Efficiency controls
-CACHE_EXPIRY_HOURS = 24
-COURIER_REFRESH_HOURS = 12
-MAX_WORKERS = 3
-PN_MAX_EVENT_WORKERS = 8
-PN_MAX_EVENT_FANOUT = 500
-PN_DEFAULT_TIMEOUT = 20
-RG_RPS = 2
-SYNC_OVERLAP_MINUTES = 35
+PN_BASE = "https://storeapi.parcelninja.com/api/v1"
 
+# ─────────────────────────────────────────────
+# ② RMA CONFIGURATION
+# ─────────────────────────────────────────────
 ACTIVE_STATUSES = ["Pending", "Approved", "Received"]
 PRIMARY_STATUS_TILES = {"Pending", "Approved", "Received", "No Tracking", "Flagged"}
 COURIER_STATUS_OPTIONS = [
@@ -84,17 +124,30 @@ COURIER_STATUS_OPTIONS = [
     "No tracking number",
 ]
 
+# ─────────────────────────────────────────────
+# ③ EFFICIENCY CONTROLS
+# ─────────────────────────────────────────────
+CACHE_EXPIRY_HOURS = 24
+COURIER_REFRESH_HOURS = 12
+MAX_WORKERS = 3
+PN_MAX_EVENT_WORKERS = 8
+PN_MAX_EVENT_FANOUT = 500
+PN_DEFAULT_TIMEOUT = 20
+RG_RPS = 2
+SYNC_OVERLAP_MINUTES = 35
+
+# ─────────────────────────────────────────────
+# ④ RUNTIME STATE & PERSISTENCE
+# ─────────────────────────────────────────────
 RATE_LIMIT_HIT = threading.Event()
 RATE_LIMIT_INFO: Dict[str, Union[int, str, datetime, None]] = {"remaining": None, "limit": None, "reset": None, "updated_at": None}
 RATE_LIMIT_LOCK = threading.Lock()
 df_view = pd.DataFrame()
 counts: Dict[str, int] = {}
 
-# ==========================================
-# NEW: Enhanced feature initializations
-# ==========================================
 USER_SETTINGS_FILE = Path("user_settings.pkl")
 PERFORMANCE_FILE = Path("performance_metrics.pkl")
+
 KEYBOARD_SHORTCUTS = {
     "1": "Pending Requests",
     "2": "RG APPROVED > SUBMITTED TO COURIER",
@@ -175,9 +228,9 @@ def update_performance_metrics(api_time: float):
     if "performance_metrics" in st.session_state:
         st.session_state.performance_metrics = metrics
 
-# ==========================================
-# 2. SAFE UTILITIES
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑤ SAFE UTILITIES
+# ─────────────────────────────────────────────
 def safe_parse_date_iso(s: Optional[str]) -> Optional[datetime]:
     """Parses ISO8601 timestamp or returns None."""
     if not s or not isinstance(s, str):
@@ -415,9 +468,9 @@ def _parse_pn_ts(ts: Optional[str]) -> Optional[datetime]:
         return None
 
 
-# ==========================================
-# NEW FUNCTIONS FOR ENHANCED FEATURES
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑤.A ENHANCED FEATURE FUNCTIONS
+# ─────────────────────────────────────────────
 
 def get_credit_date(rma_data: dict) -> Optional[datetime]:
     """
@@ -520,9 +573,9 @@ def get_last_rma_update(rma_data: dict) -> str:
     
     return plain_text
 
-# ==========================================
-# 3. RATE LIMITER
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑥ RATE LIMITER
+# ─────────────────────────────────────────────
 class RateLimiter:
     """Enforces calls/second rate limits for API calls."""
 
@@ -547,9 +600,9 @@ returngo_limiter = RateLimiter(RG_RPS)
 
 
 
-# ==========================================
-# 5. RETURNGO API CALLS
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑦ RETURNGO API CALLS
+# ─────────────────────────────────────────────
 def fetch_returngo_rmas(
     api_key: str,
     store_url: str,
@@ -1030,9 +1083,9 @@ def fetch_inbound_events(
         logger.error(f"Error fetching events for inbound {inbound_id_int}: {err}")
         return None
 
-# ==========================================
-# 6. DATA FETCHING AND CACHING
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑧ DATA FETCHING AND CACHING
+# ─────────────────────────────────────────────
 def scrape_parcel_ninja_status(tracking_number: str, tracking_url_override: Optional[str] = None) -> str:
     """
     Scrapes the Parcel Ninja/Optimise website to get the latest tracking status.
@@ -1579,10 +1632,9 @@ def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
     
     return df_to_update
 
-# ==========================================
-# 7. DATA FRAME ENRICHMENT
-# 8. DATA FRAME ENRICHMENT
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑨ DATA FRAME ENRICHMENT
+# ─────────────────────────────────────────────
 def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     """
     Enriches the raw DB dataframe with derived columns and classifications.
@@ -1965,9 +2017,9 @@ def compute_counts(df: pd.DataFrame) -> Dict[str, int]:
 
     return counts_dict
 
-# ==========================================
-# 8. STREAMLIT UI - OPS LOG
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑩ STREAMLIT UI - OPS LOG
+# ─────────────────────────────────────────────
 def append_ops_log(message: str):
     """Appends a message to the in-memory ops log for display."""
     if "ops_log" not in st.session_state:
@@ -2001,9 +2053,9 @@ def show_ops_log():
         unsafe_allow_html=True
     )
 
-# ==========================================
-# 9. STREAMLIT UI - DIALOGS
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑪ STREAMLIT UI - DIALOGS
+# ─────────────────────────────────────────────
 @st.dialog("RMA Actions", width="large")
 def show_rma_actions_dialog(row_data: pd.Series):
     """Shows a dialog with action buttons for a selected RMA."""
@@ -2102,9 +2154,9 @@ def show_data_table_log():
         st.session_state.ops_log = []
         st.rerun()
 
-# ==========================================
-# 10. STREAMLIT UI - FILTER LOGIC
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑫ STREAMLIT UI - FILTER LOGIC
+# ─────────────────────────────────────────────
 def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
     """
     Applies active filters from session_state to the dataframe.
@@ -2204,9 +2256,9 @@ def toggle_filter(filter_name: str):
     else:
         st.session_state.active_filters.add(filter_name)
 
-# ==========================================
-# 11. STREAMLIT UI - CSS STYLING
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑬ STREAMLIT UI - CSS STYLING
+# ─────────────────────────────────────────────
 def inject_custom_css():
     """Injects custom CSS for enhanced UI styling."""
     st.markdown(
@@ -2660,9 +2712,9 @@ def render_metric_card(
         )
         st.markdown("</div>", unsafe_allow_html=True)
 
-# ==========================================
-# 12. STREAMLIT UI - MAIN FUNCTION
-# ==========================================
+# ─────────────────────────────────────────────
+# ⑭ STREAMLIT UI - MAIN FUNCTION
+# ─────────────────────────────────────────────
 def main():
     """Main Streamlit application entry point."""
     global counts
