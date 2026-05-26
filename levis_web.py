@@ -1836,6 +1836,20 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         inbounds = prefetched_inbounds
         logger.info("ParcelNinja inbounds fetched once for enrichment: %s", len(inbounds))
 
+        # Build a lightweight mapping from OPT tracking tokens found in inbound records to client IDs.
+        tracking_map: Dict[str, str] = {}
+        opt_re = re.compile(r'(opt-[^\s"\'"\,]+)', re.IGNORECASE)
+        for ib in inbounds:
+            client = str(ib.get("clientId", "") or "").strip()
+            if not client:
+                continue
+            try:
+                ib_text = json.dumps(ib).lower()
+            except Exception:
+                ib_text = str(ib).lower()
+            for m in opt_re.findall(ib_text):
+                tracking_map[m.lower()] = client
+
         # Create a lookup to find a client_id based on customer name and date
         def normalize_name(text: str) -> str:
             cleaned = re.sub(r'[^a-z0-9]+', ' ', text.lower()).strip()
@@ -1919,10 +1933,52 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
             return "-"
 
         df["client_id"] = df.apply(find_client_id, axis=1)
+        # Ensure no empty or null client_id values slip through — use '-' as canonical missing marker
+        df["client_id"] = df["client_id"].fillna("-").astype(str)
+        df.loc[df["client_id"].str.strip() == "", "client_id"] = "-"
+
+        # Attempt to match by tracking number for approved RMAs that have an OPT tracking token
+        def _match_by_tracking(row):
+            try:
+                if row.get("client_id") and row.get("client_id") != "-":
+                    return row.get("client_id")
+                status = str(row.get("status", "")).lower()
+                if status != "approved":
+                    return row.get("client_id")
+                tn = str(row.get("tracking_number", "") or "").replace(" ↻", "").strip().lower()
+                if not tn:
+                    return row.get("client_id")
+                # direct lookup
+                if tn in tracking_map:
+                    return tracking_map[tn]
+                # try a cleaned token
+                tn_clean = re.sub(r'[^a-z0-9\-]', '', tn)
+                if tn_clean in tracking_map:
+                    return tracking_map[tn_clean]
+                return row.get("client_id")
+            except Exception:
+                return row.get("client_id")
+
+        df["client_id"] = df.apply(_match_by_tracking, axis=1)
+
+        # Capture a small sample of unmatched customer names for diagnostics and tuning
+        try:
+            unmatched_mask = (df["client_id"] == "-") & (df["customer_name"].notna()) & (df["customer_name"] != "-")
+            unmatched_names = df.loc[unmatched_mask, "customer_name"].astype(str).str.strip().unique().tolist()
+            sample_unmatched = unmatched_names[:20]
+            if sample_unmatched:
+                logger.info("ParcelNinja unmatched customer names sample: %s", sample_unmatched)
+                st.session_state["pn_unmatched_names_sample"] = sample_unmatched
+        except Exception:
+            pass
 
         # Now, fetch statuses for all found client_ids in a batch
         df["inbound_status"] = "-"
         df["inbound_update_date"] = "-"
+
+        # Defensive fill to avoid NaN/empty cells showing up in the UI as blanks
+        df["inbound_status"] = df["inbound_status"].fillna("-")
+        df["inbound_update_date"] = df["inbound_update_date"].fillna("-")
 
         # Get unique, valid client IDs from the dataframe
         has_client_id = (df["client_id"] != "-") & (df["client_id"].notna())
@@ -3439,29 +3495,29 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         green_mask = (df['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & \
                      (df['Resolution actioned'] == 'Yes') & \
                      (df['Days since credit'] < 30)
-        style_df.loc[green_mask, :] = 'background-color: rgba(74, 222, 128, 0.4);' # green with opacity
+        style_df.loc[green_mask, :] = 'background-color: rgba(74, 222, 128, 0.4); border: 1px solid rgba(4, 120, 87, 0.6);' # green with opacity and border
 
         # Neon blue highlight for RefundToStoreCredit, actioned, credited >= 30 days
         blue_mask = (df['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & \
                     (df['Resolution actioned'] == 'Yes') & \
                     (df['Days since credit'] >= 30)
-        style_df.loc[blue_mask, :] = 'background-color: rgba(96, 165, 250, 0.4);' # blue with opacity
+        style_df.loc[blue_mask, :] = 'background-color: rgba(96, 165, 250, 0.4); border: 2px solid rgba(37, 99, 235, 0.6);' # blue with opacity and stronger border
 
         # Orange highlight for Pending rows
         pending_mask = df['RMA Status'].astype(str).str.lower() == 'pending'
-        style_df.loc[pending_mask, :] = 'background-color: rgba(255, 224, 178, 0.8);'
+        style_df.loc[pending_mask, :] = 'background-color: rgba(255, 224, 178, 0.8); border: 1px solid rgba(168, 85, 0, 0.6);'
 
         # Orange highlight for 'Is Tracking updated' column when "OPT" is in timeline comments
         orange_mask = df['Last RMA Update'].str.contains("OPT", na=False)
-        style_df.loc[orange_mask, 'Is Tracking Updated'] = 'background-color: rgba(251, 146, 60, 0.5);'
+        style_df.loc[orange_mask, 'Is Tracking Updated'] = 'background-color: rgba(251, 146, 60, 0.5); border-left: 3px solid rgba(249,115,22,0.8);'
 
         # Yellow highlight for "NO_RESOLUTION" failures
         no_resolution_mask = df['failures'].str.contains("NO_RESOLUTION", na=False)
-        style_df.loc[no_resolution_mask, :] = 'background-color: rgba(253, 224, 71, 0.4);' # yellow with opacity
+        style_df.loc[no_resolution_mask, :] = 'background-color: rgba(253, 224, 71, 0.4); border: 1px solid rgba(191, 90, 0, 0.5);' # yellow with opacity
 
         # Red highlight for other failures (will override yellow if both are present, e.g., "COURIER_CANCELLED,NO_RESOLUTION")
         other_failures_mask = df['failures'].str.contains("COURIER_CANCELLED|MISSING_TRACKING", na=False) | (df['Tracking Status'] == 'No tracking number')
-        style_df.loc[other_failures_mask, :] = 'background-color: rgba(220, 38, 38, 0.35); color: #fee2e2;'
+        style_df.loc[other_failures_mask, :] = 'background-color: rgba(220, 38, 38, 0.35); color: #fee2e2; border: 2px solid rgba(185, 28, 28, 0.6);'
 
         res_actioned_mask = (df['Resolution actioned'] == 'Yes') & (df['RMA Status'] == 'Approved')
         style_df.loc[res_actioned_mask, 'Resolution actioned'] = 'background-color: rgba(253, 224, 71, 0.4);'

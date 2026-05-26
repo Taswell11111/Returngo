@@ -1909,13 +1909,47 @@ def render_data_table(display_df: pd.DataFrame, display_cols: list, store_key: s
     }
 
     def _style(df: pd.DataFrame):
+        """Apply enhanced conditional styling consistent with Levi's dashboard."""
         s = pd.DataFrame("", index=df.index, columns=df.columns)
-        if "failures" in df.columns:
-            s.loc[df["failures"].str.contains("NO_RESOLUTION", na=False), :] = "background-color: rgba(253,224,71,0.35);"
-            s.loc[df["failures"].str.contains("COURIER_CANCELLED", na=False), :] = "background-color: rgba(220,38,38,0.3); color:#fee2e2;"
-        if "Resolution actioned" in df.columns and "Current Status" in df.columns:
-            mask = (df["Resolution actioned"] == "Yes") & (df["Current Status"] == "Approved")
-            s.loc[mask, "Resolution actioned"] = "background-color: rgba(253,224,71,0.35);"
+
+        # Green highlight for RefundToStoreCredit, actioned, credited < 30 days
+        if "resolutionType" in df.columns and "Resolution actioned" in df.columns and "Days since credit" in df.columns:
+            mask_green = (df['resolutionType'].astype(str).str.contains("RefundToStoreCredit", na=False)) & \
+                         (df['Resolution actioned'] == 'Yes') & \
+                         (pd.to_numeric(df['Days since credit'], errors='coerce') < 30)
+            s.loc[mask_green, :] = 'background-color: rgba(74, 222, 128, 0.4);'
+
+            # Neon blue for >= 30 days
+            mask_blue = (df['resolutionType'].astype(str).str.contains("RefundToStoreCredit", na=False)) & \
+                        (df['Resolution actioned'] == 'Yes') & \
+                        (pd.to_numeric(df['Days since credit'], errors='coerce') >= 30)
+            s.loc[mask_blue, :] = 'background-color: rgba(96, 165, 250, 0.4);'
+
+        # Pending rows -> light orange
+        if 'RMA Status' in df.columns:
+            pending_mask = df['RMA Status'].astype(str).str.lower() == 'pending'
+            s.loc[pending_mask, :] = 'background-color: rgba(255, 224, 178, 0.8);'
+
+        # Orange for tracking-updated indicator when present in last update
+        if 'Last RMA Update' in df.columns and 'Is Tracking Updated' in df.columns:
+            orange_mask = df['Last RMA Update'].astype(str).str.contains("OPT", na=False)
+            s.loc[orange_mask, 'Is Tracking Updated'] = 'background-color: rgba(251, 146, 60, 0.5);'
+
+        # Yellow for NO_RESOLUTION
+        if 'failures' in df.columns:
+            no_resolution_mask = df['failures'].astype(str).str.contains('NO_RESOLUTION', na=False)
+            s.loc[no_resolution_mask, :] = 'background-color: rgba(253, 224, 71, 0.4);'
+
+            # Red for courier cancelled / missing tracking
+            other_failures_mask = df['failures'].astype(str).str.contains('COURIER_CANCELLED|MISSING_TRACKING', na=False) \
+                                  | (df.get('Tracking Status', pd.Series()).astype(str) == 'No tracking number')
+            s.loc[other_failures_mask, :] = 'background-color: rgba(220, 38, 38, 0.35); color: #fee2e2;'
+
+        # Highlight resolution action cell
+        if 'Resolution actioned' in df.columns and 'Current Status' in df.columns:
+            res_actioned_mask = (df['Resolution actioned'] == 'Yes') & (df['Current Status'] == 'Approved')
+            s.loc[res_actioned_mask, 'Resolution actioned'] = 'background-color: rgba(253, 224, 71, 0.4);'
+
         return s
 
     table_df = display_df[display_cols].copy()
