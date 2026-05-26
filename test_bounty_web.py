@@ -26,7 +26,7 @@ import html as html_lib
 import base64
 import threading
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, date
 from typing import Optional, Dict, List, Set, Any, Tuple, Union, Mapping
 import warnings
 import concurrent.futures
@@ -2289,6 +2289,8 @@ def init_state():
         "user_settings":    _load_file(USER_SETTINGS_FILE, UserSettings),
         "sync_history":     _load_file(SYNC_HISTORY_FILE, dict),
         "performance_metrics": _load_file(PERFORMANCE_FILE, PerformanceMetrics),
+        "terminal_history": [],
+        "terminal_output":  ["Welcome to the Bounty Brands Ops Terminal. Type 'help' for commands."],
         "disconnected":     False,
     }
     for k, v in defaults.items():
@@ -2336,12 +2338,19 @@ def main():
     with st.sidebar:
         st.markdown("### 🏢 Bounty Brands")
 
-        is_consolidated = st.session_state.get("active_workspace", "consolidated") == "consolidated"
-        if st.button("Consolidated View", key="nav_consolidated", width='stretch', type="primary" if is_consolidated else "secondary"):
-            if st.session_state.get("active_workspace") != "consolidated":
-                st.session_state["active_workspace"] = "consolidated"
-                st.session_state["active_filters"] = set()
-                st.rerun()
+        workspaces = {
+            "consolidated": "🏢 Consolidated View",
+            "terminal": "❯_ Terminal"
+        }
+
+        for ws_key, ws_label in workspaces.items():
+            is_active = st.session_state.get("active_workspace") == ws_key
+            if st.button(ws_label, key=f"nav_{ws_key}", use_container_width=True, type="primary" if is_active else "secondary"):
+                if not is_active:
+                    st.session_state["active_workspace"] = ws_key
+                    if ws_key != 'terminal': # Don't clear filters when switching to terminal
+                        st.session_state["active_filters"] = set()
+                    st.rerun()
 
         st.markdown("---")
 
@@ -2493,6 +2502,10 @@ def main():
 
     if active_workspace == "consolidated":
         render_consolidated_tab()
+        return
+    
+    if active_workspace == "terminal":
+        render_terminal_tab()
         return
 
     # ── LOAD DATA ────────────────────────────────
