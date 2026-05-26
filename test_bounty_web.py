@@ -25,20 +25,28 @@ import logging
 import html as html_lib
 import base64
 import threading
-import pickle
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-from dataclasses import dataclass, field
 from typing import Optional, Dict, List, Set, Any, Tuple, Union, Mapping
 import warnings
 import concurrent.futures
 import altair as alt
 
-# Dashboard display timezone (explicit GMT+2 as requested)
-DISPLAY_TZ = timezone(timedelta(hours=2))
-DISPLAY_TZ_NAME = "GMT+2"
+from returngo_core import (
+    DISPLAY_TZ, DISPLAY_TZ_NAME, PN_BASE, PN_INBOUND_STATUS, ACTIVE_RG_STATUSES,
+    UserSettings, PerformanceMetrics, RateLimiter,
+    safe_get, safe_parse_date_iso, format_date, compute_days_since, get_event_date,
+    get_received_date, get_credit_date, get_resolution_types, has_tracking_update_comment,
+    get_tracking_number_with_indicator, get_last_rma_update, is_resolution_actioned,
+    extract_order_name, extract_customer_name, check_for_flagged_comment, hex_to_rgb_str,
+    api_url, returngo_limiter, update_rate_limit_info, get_requests_session, get_pn_session,
+    get_rma_by_id as core_get_rma_by_id,
+    post_rma_comment as core_post_rma_comment,
+    push_tracking_update as core_push_tracking_update,
+    scrape_parcel_ninja_status, get_shipment_status,
+    _load_file, _save_file, update_perf_metric,
+    _fetch_pn_inbound_events, _parse_pn_ts, _fmt_pn_ts
+)
 
 
 # ─────────────────────────────────────────────
@@ -62,34 +70,6 @@ warnings.filterwarnings(
 )
 
 logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").addFilter(_NoScriptCtxFilter())
-
-# ─────────────────────────────────────────────
-# INLINED DATACLASSES (replaces app_classes.py)
-# ─────────────────────────────────────────────
-@dataclass
-class UserSettings:
-    table_autosize: bool = False
-    dark_mode: bool = True
-    notifications_enabled: bool = True
-    default_page_size: int = 100
-
-
-@dataclass
-class PerformanceMetrics:
-    api_call_times: list = field(default_factory=list)
-    avg_response_time: float = 0.0
-    last_sync_duration: float = 0.0
-    cache_hit_rate: float = 0.0
-
-
-# ─────────────────────────────────────────────
-# RETURNGO API HELPERS (replaces returngo_api.py)
-# ─────────────────────────────────────────────
-RG_BASE = "https://api.returngo.ai"
-
-
-def api_url(path: str) -> str:
-    return f"{RG_BASE}{path}"
 
 
 # ─────────────────────────────────────────────
@@ -145,31 +125,13 @@ STORE_CONFIG: Dict[str, dict] = {
     },
 }
 
-PN_BASE = "https://storeapi.parcelninja.com/api/v1"
-PN_INBOUND_STATUS = {
-    200: {"label": "Awaiting Arrival",      "color": "#f59e0b", "emoji": "🚚"},
-    201: {"label": "Arrived at Warehouse",  "color": "#3b82f6", "emoji": "📦"},
-    202: {"label": "Being Processed",       "color": "#8b5cf6", "emoji": "⚙️"},
-    203: {"label": "Processing Complete",   "color": "#10b981", "emoji": "✅"},
-    204: {"label": "Complete — Variance",   "color": "#ef4444", "emoji": "⚠️"},
-}
-
-ACTIVE_RG_STATUSES = ["Pending", "Approved", "Received"]
-COURIER_STATUS_OPTIONS = ["Submitted to Courier", "In Transit", "Delivered", "Courier Cancelled", "No tracking number"]
-
 # Efficiency controls
-MAX_WORKERS       = 3
-RG_RPS            = 2
 CACHE_EXPIRY_SECS = 43200   # 12 h
 USER_SETTINGS_FILE  = Path("bounty_user_settings.pkl")
 PERFORMANCE_FILE    = Path("bounty_perf_metrics.pkl")
 SYNC_TIMESTAMPS_FILE = Path("bounty_sync_timestamps.pkl")
 SYNC_HISTORY_FILE = Path("bounty_sync_history.pkl")
 SYNC_HISTORY_LIMIT = 12
-
-RATE_LIMIT_HIT  = threading.Event()
-RATE_LIMIT_INFO: Dict[str, Any] = {"remaining": None, "limit": None, "reset": None, "updated_at": None}
-RATE_LIMIT_LOCK = threading.Lock()
 
 # ─────────────────────────────────────────────
 # ②.A TIMESTAMP HELPERS
@@ -179,7 +141,7 @@ def load_sync_timestamps() -> Dict[str, datetime]:
     if SYNC_TIMESTAMPS_FILE.exists():
         try:
             with open(SYNC_TIMESTAMPS_FILE, "rb") as f:
-                return pickle.load(f)
+                return __import__("pickle").load(f)
         except (pickle.UnpicklingError, EOFError, FileNotFoundError):
             return {}
     return {}
@@ -191,212 +153,10 @@ def save_sync_timestamp(store_key: str):
     timestamps[store_key] = datetime.now(timezone.utc)
     try:
         with open(SYNC_TIMESTAMPS_FILE, "wb") as f:
-            pickle.dump(timestamps, f)
+            __import__("pickle").dump(timestamps, f)
     except IOError as e:
         logger.error(f"Failed to save sync timestamp for {store_key}: {e}")
 
-
-
-# ─────────────────────────────────────────────
-# ② UTILITY FUNCTIONS
-# ─────────────────────────────────────────────
-def safe_get(data: Any, path: str, default=None) -> Any:
-    if not isinstance(data, dict):
-        return default
-    keys = path.split(".")
-    val = data
-    for k in keys:
-        if not isinstance(val, dict):
-            return default
-        val = val.get(k, default)
-        if val is None:
-            return default
-    return val
-
-
-def safe_parse_date_iso(s: Optional[str]) -> Optional[datetime]:
-    if not s or not isinstance(s, str):
-        return None
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except Exception:
-        return None
-
-
-def format_date(dt: Optional[datetime], fmt: str = "%Y-%m-%d %H:%M") -> str:
-    if not dt:
-        return "-"
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(DISPLAY_TZ).strftime(fmt)
-
-
-def compute_days_since(from_date: Optional[datetime]) -> int:
-    if not from_date:
-        return 0
-    now_utc = datetime.now(timezone.utc)
-    d = from_date.astimezone(timezone.utc) if from_date.tzinfo else from_date.replace(tzinfo=timezone.utc)
-    return (now_utc - d).days
-
-
-def get_event_date(rma_data: dict, event_name: str) -> Optional[datetime]:
-    events = rma_data.get("events", []) or safe_get(rma_data, "rmaSummary.events", [])
-    for ev in (events or []):
-        if ev.get("eventName") == event_name:
-            return safe_parse_date_iso(ev.get("eventDate"))
-    return None
-
-
-def get_received_date(rma_data: dict) -> Optional[datetime]:
-    ev = get_event_date(rma_data, "SHIPMENT_RECEIVED")
-    if ev:
-        return ev
-    for c in (safe_get(rma_data, "comments", []) or []):
-        if "RECEIVED" in str(c.get("htmlText", "")).upper():
-            d = safe_parse_date_iso(c.get("datetime"))
-            if d:
-                return d
-    return None
-
-
-def get_credit_date(rma_data: dict) -> Optional[datetime]:
-    for t in (safe_get(rma_data, "transactions", []) or []):
-        tt = str(t.get("type", "")).lower()
-        ts = str(t.get("status", "")).lower()
-        if any(x in tt for x in ("refund", "credit", "reimbursement")) and ts in ("success", "completed", "succeeded"):
-            d = safe_parse_date_iso(t.get("createdAt"))
-            if d:
-                return d
-    return None
-
-
-def get_resolution_types(rma_data: dict) -> Set[str]:
-    return {i.get("resolutionType") for i in (safe_get(rma_data, "items", []) or []) if i.get("resolutionType")}
-
-
-def has_tracking_update_comment(rma_data: dict) -> bool:
-    return any("was updated" in str(c.get("htmlText", "")).lower() for c in (safe_get(rma_data, "comments", []) or []))
-
-
-def get_tracking_number_with_indicator(json_data: dict) -> str:
-    shipments = safe_get(json_data, "shipments", [])
-    tn = safe_get(shipments[0], "trackingNumber") if shipments else ""
-    if tn and has_tracking_update_comment(json_data):
-        return f"{tn} ↻"
-    return tn or ""
-
-
-def get_last_rma_update(rma_data: dict) -> str:
-    comments = safe_get(rma_data, "comments", []) or []
-    if not comments:
-        return ""
-    latest = max(comments, key=lambda c: safe_parse_date_iso(c.get("datetime")) or datetime.min)
-    dt = safe_parse_date_iso(latest.get("datetime"))
-    raw = re.sub(r"<[^>]+>", "", latest.get("htmlText", ""))
-    plain = html_lib.unescape(raw).strip()[:100]
-    prefix = format_date(dt, "%d-%m-%y %H:%M") if dt else ""
-    return f"{prefix} - {plain}" if prefix else plain
-
-
-def is_resolution_actioned(json_data: dict) -> str:
-    for t in (safe_get(json_data, "transactions", []) or []):
-        if str(t.get("status", "")).lower() in ("success", "completed", "succeeded"):
-            return "Yes"
-    for eo in (safe_get(json_data, "exchangeOrders", []) or []):
-        if eo.get("orderName") and not str(eo.get("orderName")).startswith("#"):
-            return "Yes"
-    return "No"
-
-
-def extract_order_name(json_data: dict) -> str:
-    for path in ("rmaSummary.order_name", "orderDetails.order_name"):
-        v = safe_get(json_data, path)
-        if v:
-            return v
-    return json_data.get("order_name", "-") or "-"
-
-
-def extract_customer_name(json_data: dict) -> str:
-    shipments = safe_get(json_data, "shipments", [])
-    if shipments:
-        name = safe_get(shipments[0], "customerAddress.name")
-        if name:
-            return name.strip()
-    fn = safe_get(json_data, "orderDetails.customer.firstName", "")
-    ln = safe_get(json_data, "orderDetails.customer.lastName", "")
-    return f"{fn} {ln}".strip() or "-"
-
-
-def check_for_flagged_comment(json_data: dict) -> bool:
-    return any("flag" in str(c.get("htmlText", "")).lower() for c in (safe_get(json_data, "comments", []) or []))
-
-
-def hex_to_rgb_str(hex_color: str) -> str:
-    """Converts a hex color string like #RRGGBB to an 'R,G,B' string."""
-    if not hex_color or not hex_color.startswith("#"):
-        return "0,0,0"
-    hex_color = hex_color.lstrip("#")
-    if len(hex_color) != 6:
-        return "0,0,0"
-    try:
-        return ",".join(str(int(hex_color[i:i + 2], 16)) for i in (0, 2, 4))
-    except ValueError:
-        return "0,0,0"
-
-
-# ─────────────────────────────────────────────
-# ③ RATE LIMITER
-# ─────────────────────────────────────────────
-class RateLimiter:
-    def __init__(self, calls_per_second: float):
-        self.interval = 1.0 / calls_per_second if calls_per_second > 0 else 0
-        self.last_call = 0.0
-        self.lock = threading.Lock()
-
-    def wait_if_needed(self):
-        with self.lock:
-            elapsed = time.time() - self.last_call
-            sleep_time = self.interval - elapsed
-            if sleep_time > 0:
-                time.sleep(sleep_time)
-            self.last_call = time.time()
-
-
-returngo_limiter = RateLimiter(RG_RPS)
-
-# ─────────────────────────────────────────────
-# ④ RATE LIMIT TRACKING
-# ─────────────────────────────────────────────
-def update_rate_limit_info(headers: Mapping[str, str]):
-    with RATE_LIMIT_LOCK:
-        if "X-RateLimit-Remaining" in headers:
-            RATE_LIMIT_INFO["remaining"] = headers["X-RateLimit-Remaining"]
-        if "X-RateLimit-Limit" in headers:
-            RATE_LIMIT_INFO["limit"] = headers["X-RateLimit-Limit"]
-        if "X-RateLimit-Reset" in headers:
-            try:
-                RATE_LIMIT_INFO["reset"] = datetime.fromtimestamp(int(headers["X-RateLimit-Reset"]), tz=timezone.utc)
-            except Exception:
-                pass
-        RATE_LIMIT_INFO["updated_at"] = datetime.now(timezone.utc)
-
-# ─────────────────────────────────────────────
-# ⑤ HTTP SESSION FACTORIES
-# ─────────────────────────────────────────────
-def get_requests_session() -> requests.Session:
-    s = requests.Session()
-    retry = Retry(total=3, status_forcelist=[429, 500, 502, 503, 504],
-                  allowed_methods=["GET", "POST", "PUT"], backoff_factor=2)
-    s.mount("https://", HTTPAdapter(max_retries=retry))
-    return s
-
-
-def get_pn_session() -> requests.Session:
-    s = requests.Session()
-    retry = Retry(total=3, status_forcelist=[429, 500, 502, 503, 504],
-                  allowed_methods=["GET"], backoff_factor=1, respect_retry_after_header=True)
-    s.mount("https://", HTTPAdapter(max_retries=retry))
-    return s
 
 # ─────────────────────────────────────────────
 # ⑥ RETURNGO API CALLS
@@ -429,14 +189,14 @@ def fetch_returngo_rmas(store_key: str, status: Optional[str] = None, since_dt: 
         try:
             t0 = time.time()
             resp = session.get(api_url("/rmas"), headers=rg_headers(store_key), params=params, timeout=60)
-            _update_perf(time.time() - t0)
+            update_perf_metric(PERFORMANCE_FILE, time.time() - t0)
             update_rate_limit_info(resp.headers)
 
             if resp.status_code == 429:
                 logger.warning(f"Rate limit hit page {page} for {store_key}. Sleeping 60s.")
-                RATE_LIMIT_HIT.set()
+                __import__("returngo_core").RATE_LIMIT_HIT.set()
                 time.sleep(60)
-                RATE_LIMIT_HIT.clear()
+                __import__("returngo_core").RATE_LIMIT_HIT.clear()
                 continue
 
             resp.raise_for_status()
@@ -465,68 +225,15 @@ def fetch_returngo_rmas(store_key: str, status: Optional[str] = None, since_dt: 
 
 
 def get_rma_by_id(store_key: str, rma_id: str) -> Optional[dict]:
-    returngo_limiter.wait_if_needed()
-    session = get_requests_session()
-    try:
-        t0 = time.time()
-        resp = session.get(api_url(f"/rma/{rma_id}"), headers=rg_headers(store_key), timeout=60)
-        _update_perf(time.time() - t0)
-        update_rate_limit_info(resp.headers)
-        resp.raise_for_status()
-        return resp.json()
-    except requests.exceptions.RequestException as e:
-        logger.error(f"[ReturnGO] Network error getting RMA {rma_id} for {store_key}: {e}")
-        return None
-    except json.JSONDecodeError as e:
-        logger.error(f"[ReturnGO] Failed to decode JSON for RMA {rma_id} for {store_key}: {e}")
-        return None
-    except Exception as e:
-        logger.error(f"[ReturnGO] Unexpected error getting RMA {rma_id} for {store_key}: {e}")
-        return None
+    return core_get_rma_by_id(get_requests_session(), rg_headers(store_key), rma_id, PERFORMANCE_FILE)
 
 
 def post_rma_comment(store_key: str, rma_id: str, comment_text: str) -> bool:
-    returngo_limiter.wait_if_needed()
-    session = get_requests_session()
-    try:
-        t0 = time.time()
-        resp = session.post(
-            api_url(f"/rma/{rma_id}/comment"),
-            headers=rg_headers(store_key),
-            json={"comment": comment_text},
-            timeout=60,
-        )
-        _update_perf(time.time() - t0)
-        update_rate_limit_info(resp.headers)
-        resp.raise_for_status()
-        return True
-    except requests.exceptions.RequestException as e:
-        logger.error(f"[ReturnGO] Network error posting comment to RMA {rma_id}: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"[ReturnGO] Unexpected error posting comment to RMA {rma_id}: {e}")
-        return False
+    return core_post_rma_comment(get_requests_session(), rg_headers(store_key), rma_id, comment_text, PERFORMANCE_FILE)
 
 
 def push_tracking_update(store_key: str, rma_id: str, shipment_id: str, tracking_number: str) -> Tuple[bool, str]:
-    payload = {
-        "status":       "LabelCreated",
-        "carrierName":  "CourierGuy",
-        "trackingNumber": tracking_number,
-        "trackingURL":  f"https://optimise.parcelninja.com/shipment/track?WaybillNo={tracking_number}",
-    }
-    try:
-        resp = requests.put(
-            api_url(f"/shipment/{shipment_id}"),
-            headers=rg_headers(store_key),
-            json=payload,
-            timeout=15,
-        )
-        if resp.status_code in (200, 201):
-            return True, "Success"
-        return False, f"API Error {resp.status_code}: {resp.text}"
-    except Exception as e:
-        return False, str(e)
+    return core_push_tracking_update(rg_headers(store_key), shipment_id, tracking_number)
 
 
 def run_update_sequence(store_key: str, rma_id: str, new_tracking_number: str):
@@ -562,7 +269,7 @@ def run_update_sequence(store_key: str, rma_id: str, new_tracking_number: str):
         # --- STEP 2: UPDATE ---
         append_ops_log(f"API Call: PUT /shipment/{shipment_id}")
         
-        success, message = push_tracking_update(store_key, rma_id, shipment_id, new_tracking_number)
+        success, message = core_push_tracking_update(rg_headers(store_key), shipment_id, new_tracking_number)
         if not success:
             raise Exception(f"Update failed: {message}")
 
@@ -638,40 +345,6 @@ def fetch_parcelninja_inbounds(store_key: str, start_date: datetime, end_date: d
     return all_inbounds
 
 
-def _fetch_pn_inbound_events(store_key: str, inbound_id: Any, session: Optional[requests.Session] = None) -> Optional[dict]:
-    """Rule 1: Always use /events endpoint for true status."""
-    sess = session or get_pn_session()
-    try:
-        resp = sess.get(
-            f"{PN_BASE}/inbounds/{inbound_id}/events",
-            headers=_pn_headers(store_key),
-            timeout=20,
-        )
-        return resp.json() if resp.status_code == 200 else None
-    except Exception as e:
-        logger.warning(f"[PN Events] {store_key}/{inbound_id}: {e}")
-        return None
-
-
-def _parse_pn_ts(ts: Optional[str]) -> Optional[datetime]:
-    if not ts:
-        return None
-    try:
-        s = str(ts)
-        if len(s) == 14:
-            return datetime.strptime(s, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
-        if len(s) == 8:
-            return datetime.strptime(s, "%Y%m%d").replace(tzinfo=timezone.utc)
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except Exception:
-        return None
-
-
-def _fmt_pn_ts(ts: Optional[str]) -> str:
-    dt = _parse_pn_ts(ts)
-    return dt.strftime("%d %b %Y %H:%M") if dt else "-"
-
-
 def fetch_pn_inbounds_enriched(store_key: str, days: int = 14) -> List[dict]:
     """Fetch + event-enrich all inbounds for a store. Used by Inbound Control Centre tab."""
     end_dt   = datetime.now()
@@ -703,7 +376,7 @@ def fetch_pn_inbounds_enriched(store_key: str, days: int = 14) -> List[dict]:
 
     def enrich(summary: dict) -> Optional[dict]:
         ib_id = summary.get("id")
-        detail = _fetch_pn_inbound_events(store_key, ib_id, session) or summary
+        detail = _fetch_pn_inbound_events(session, _pn_headers(store_key), ib_id) or summary
         events = detail.get("events", [])
         # Rule 1: derive status from events, newest first
         latest_ev    = events[0] if events else {}
@@ -789,7 +462,7 @@ def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_d
         if not inbound_id:
             return None
         
-        detail = _fetch_pn_inbound_events(store_key, inbound_id, session)
+        detail = _fetch_pn_inbound_events(session, _pn_headers(store_key), inbound_id)
         events = (detail or {}).get("events", [])
         latest_ev = events[0] if events else {}
         
@@ -798,7 +471,7 @@ def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_d
             "inbound_update_date": _fmt_pn_ts(latest_ev.get("timeStamp")) if latest_ev else "-",
         }
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=__import__("returngo_core").MAX_WORKERS) as executor:
         results = executor.map(fetch_status_for_client, latest_inbound_by_client.items())
         for result in results:
             if result:
@@ -806,95 +479,6 @@ def fetch_pn_latest_status_by_client(store_key: str, start_date: datetime, end_d
                 client_status_map[client_id] = status_data
 
     return client_status_map
-
-
-# ─────────────────────────────────────────────
-# ⑧ PARCELNINJA TRACKING SCRAPER (mirrors Levi's)
-# ─────────────────────────────────────────────
-def scrape_parcel_ninja_status(tracking_number: str) -> str:
-    if not tracking_number:
-        return "No tracking number"
-    clean = tracking_number.replace(" ↻", "").strip()
-    url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={clean}"
-    try:
-        resp = requests.get(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-            timeout=10,
-        )
-        if resp.status_code == 404:
-            return "Tracking not found (404)"
-        if resp.status_code in (401, 403):
-            return f"Scraping blocked ({resp.status_code})"
-        if resp.status_code == 429:
-            return "Scraping rate limited"
-        resp.raise_for_status()
-        content = resp.text
-
-        patterns = [
-            re.compile(r"((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(?:<[^>]+>)*\s*([^<]+)", re.MULTILINE),
-            re.compile(r"((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{2}:\d{2})\s+(.+?)(?=\n|$)", re.MULTILINE),
-        ]
-        for pattern in patterns:
-            matches = [(m[0].strip(), re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", "", m[1]))).strip())
-                       for m in pattern.findall(content) if len(m) == 2 and m[0] and m[1]]
-            if matches:
-                return f"{matches[0][0]} | {matches[0][1]}"
-
-        for kw in ["Courier Cancelled", "Delivered", "In Transit", "Out for Delivery", "Submitted to Courier"]:
-            if re.search(kw, content, re.IGNORECASE):
-                return kw
-
-        return "Status not found on page"
-
-    except requests.exceptions.RequestException as e:
-        return f"Scraping request failed: {type(e).__name__}"
-    except Exception as e:
-        logger.error(f"[Scraper] {clean}: {e}")
-        return "Scraping check failed"
-
-
-def get_shipment_status(rma_data: dict) -> Optional[str]:
-    shipments = safe_get(rma_data, "shipments", [])
-    if not shipments or not isinstance(shipments, list):
-        return None
-    tn = safe_get(shipments[0], "trackingNumber") if shipments else None
-    if not tn:
-        return None
-    status = scrape_parcel_ninja_status(tn)
-    return status if status and status != "N/A" else "N/A"
-
-# ─────────────────────────────────────────────
-# ⑨ PERFORMANCE HELPERS
-# ─────────────────────────────────────────────
-def _load_file(path: Path, cls):
-    if path.exists():
-        try:
-            with open(path, "rb") as f:
-                return pickle.load(f)
-        except Exception:
-            pass
-    return cls()
-
-
-def _save_file(path: Path, obj):
-    try:
-        with open(path, "wb") as f:
-            pickle.dump(obj, f)
-    except Exception as e:
-        logger.error(f"Save failed: {e}")
-
-
-def _update_perf(api_time: float):
-    metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
-    metrics.api_call_times.append(api_time)
-    metrics.api_call_times = metrics.api_call_times[-100:]
-    if metrics.api_call_times:
-        metrics.avg_response_time = sum(metrics.api_call_times) / len(metrics.api_call_times)
-    _save_file(PERFORMANCE_FILE, metrics)
 
 # ─────────────────────────────────────────────
 # ⑩ DATA FETCHING, CACHING & SYNCING
@@ -941,7 +525,7 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
 
     progress.progress(0.5, text=f"Processing {len(all_rmas)} RMA details…")
     results: List[dict] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=__import__("returngo_core").MAX_WORKERS) as ex:
         futures = {ex.submit(_process_rma_for_df, r, store_key): r for r in all_rmas}
         for idx, fut in enumerate(concurrent.futures.as_completed(futures)):
             result = fut.result()
@@ -956,9 +540,7 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
         return pd.DataFrame()
 
     df = pd.DataFrame(results)
-    metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
-    metrics.last_sync_duration = time.time() - sync_start
-    _save_file(PERFORMANCE_FILE, metrics)
+    update_perf_metric(PERFORMANCE_FILE, 0, last_sync_duration=time.time() - sync_start)
     save_sync_timestamp(store_key)
     time.sleep(1)
     progress.empty()
@@ -1037,7 +619,7 @@ def perform_incremental_sync(store_key: str):
     # 3. Process updated RMAs to get full details
     progress.progress(0.5, text=f"Processing {len(updated_rmas_list)} updated RMA details…")
     updated_results: List[dict] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=__import__("returngo_core").MAX_WORKERS) as ex:
         futures = {ex.submit(_process_rma_for_df, r, store_key): r for r in updated_rmas_list}
         for idx, fut in enumerate(concurrent.futures.as_completed(futures)):
             result = fut.result()
@@ -1064,9 +646,7 @@ def perform_incremental_sync(store_key: str):
     save_sync_timestamp(store_key)
 
     duration = time.time() - sync_start
-    metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
-    metrics.last_sync_duration = duration
-    _save_file(PERFORMANCE_FILE, metrics)
+    update_perf_metric(PERFORMANCE_FILE, 0, last_sync_duration=duration)
 
     progress.progress(1.0, text="Sync complete!")
     append_ops_log(f"Incremental sync complete. Merged {len(update_df)} updates. Duration: {duration:.2f}s")
@@ -1088,7 +668,7 @@ def force_courier_refresh(df: pd.DataFrame) -> pd.DataFrame:
         return df2
     bar = st.progress(0, text=f"Refreshing {len(to_scrape)} tracking statuses…")
     new_statuses: Dict[str, str] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=__import__("returngo_core").MAX_WORKERS) as ex:
         futures = {ex.submit(scrape_parcel_ninja_status, tn): tn for tn in to_scrape}
         for idx, fut in enumerate(concurrent.futures.as_completed(futures)):
             tn = futures[fut]
@@ -1783,7 +1363,7 @@ def show_rma_actions_dialog(row_data: pd.Series, store_key: str):
 
     with tab_tracking:
         new_tn = st.text_input("New Tracking Number (OPT-)", value=existing_tracking)
-        if st.button("Run Full Update Sequence"):
+        if st.button("Run Full Update Sequence", key=f"run_update_{rma_id}"):
             if new_tn and new_tn.strip():
                 if run_update_sequence(store_key, rma_id, new_tn):
                     # Invalidate caches and rerun to see the changes
@@ -1802,7 +1382,7 @@ def show_data_table_log():
     show_ops_log()
 
     st.subheader("Performance Metrics")
-    metrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
+    metrics: PerformanceMetrics = _load_file(PERFORMANCE_FILE, PerformanceMetrics)
     if not metrics.api_call_times:
         st.info("No performance metrics recorded yet. Run a sync to gather data.")
     else:
@@ -1971,7 +1551,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: list, store_key: s
     sel_rows = sel.get("selection", {}).get("rows", []) if isinstance(sel, dict) else []
     if sel_rows and not st.session_state.pop("suppress_row_dialog", False):
         show_rma_actions_dialog(display_df.iloc[int(sel_rows[0])], store_key)
-
+    rate_limit_info = __import__("returngo_core").RATE_LIMIT_INFO
     remain = RATE_LIMIT_INFO.get("remaining")
     limit  = RATE_LIMIT_INFO.get("limit")
     if isinstance(remain, (int, str)) and isinstance(limit, (int, str)):
