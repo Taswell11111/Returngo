@@ -382,31 +382,9 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
         "x-api-key": MY_API_KEY, "X-API-KEY": MY_API_KEY,
         "x-shop-name": store_url, "Content-Type": "application/json"
     }
-    if tracking_url and isinstance(tracking_url, str) and not is_valid_parcel_ninja_tracking_url(tracking_url):
-        logger.warning(
-            "Invalid tracking URL override for push_tracking_update (rma_id=%s, shipment_id=%s, tracking_url=%s)",
-            rma_id,
-            shipment_id,
-            tracking_url,
-        )
-        return False, (
-            "Invalid tracking URL override. Expected either "
-            "https://optimise.parcelninja.com/shipment/track/OPT-... "
-            "or https://optimise.parcelninja.com/shipment/track?WaybillNo=OPT-..."
-        )
-
-    final_tracking_url = tracking_url.strip() if tracking_url and isinstance(tracking_url, str) else _normalize_parcel_ninja_tracking_url(tracking_number)
-    payload = {
-        "status": "LabelCreated", "carrierName": "CourierGuy",
-        "trackingNumber": tracking_number,
-        "trackingURL": final_tracking_url,
-    }
-    # Aligning with bounty_web, which also includes a labelURL.
-    payload_full = {
-        **payload,
-        "labelURL": "https://sellerportal.dpworld.com/api/file-download?link=null", # Placeholder
-    }
-    return core_push_tracking_update(headers, shipment_id, new_tracking_number)
+    # The core_push_tracking_update function in returngo_core.py handles the payload creation.
+    # We just need to pass the required arguments.
+    return core_push_tracking_update(headers, shipment_id, tracking_number)
 
 def run_update_sequence(rma_id: str, new_tracking_number: str):
     try:
@@ -630,8 +608,8 @@ def fetch_inbound_events(
     except (ValueError, TypeError):
         logger.warning(f"Could not convert inbound_id '{inbound_id}' to an integer for API call.")
         return None
-
-    return _fetch_pn_inbound_events(_session or get_pn_session(), {"Authorization": _build_parcelninja_auth_header()}, inbound_id_int)
+    headers = {"Authorization": _build_parcelninja_auth_header()}
+    return _fetch_pn_inbound_events(_session or get_pn_session(), headers, inbound_id_int)
 
 @st.cache_data(ttl=43200, show_spinner=False)
 def fetch_and_cache_data() -> pd.DataFrame:
@@ -1062,7 +1040,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         
         # A key failure: an approved/received RMA that is missing a tracking number
         if status.lower() in ["approved", "received"] and not str(row.get("tracking_number", "")).strip():
-            failures.append("MISSING_TRACKING")
+            failures.append("MISSING_TRACKING") # This was missing
         if status.lower() == "received" and resolution_actioned.lower() != "yes":
             failures.append("NO_RESOLUTION")
 
@@ -2345,7 +2323,7 @@ def main():
 
     # Filter for active statuses (Total Open RMAs)
     if not df_enriched.empty and "requested_date" in df_enriched.columns and "status" in df_enriched.columns: # type: ignore
-        timeline_df = df_enriched[df_enriched["status"].isin(ACTIVE_STATUSES)].copy()
+        timeline_df = df_enriched[df_enriched["status"].isin(ACTIVE_RG_STATUSES)].copy()
         timeline_df["_req_date_parsed"] = pd.to_datetime(timeline_df["requested_date"], errors="coerce")
         timeline_df = timeline_df.dropna(subset=["_req_date_parsed"])
 
@@ -2898,8 +2876,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
             if len(valid_indices) == 1 and not st.session_state.pop("suppress_row_dialog", False): # type: ignore
                 show_rma_actions_dialog(display_df.iloc[valid_indices[0]])
 
-    try: # type: ignore
-        remaining = RATE_LIMIT_INFO.get("remaining")
+    try:
         limit = RATE_LIMIT_INFO.get("limit")
         if isinstance(remaining, (int, str)) and isinstance(limit, (int, str)):
             remain_int = int(remaining)
