@@ -635,8 +635,8 @@ def fetch_and_cache_data() -> pd.DataFrame:
     for i, status_val in enumerate(ACTIVE_RG_STATUSES):
         # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
-        update_sync_status("Fetching ReturnGO data", progress_text, is_busy=True)
-        progress_bar.progress((i + 1) / (len(ACTIVE_STATUSES) + 1), text=progress_text) # type: ignore
+        update_sync_status("Fetching ReturnGO data", progress_text, is_busy=True) # type: ignore
+        progress_bar.progress((i + 1) / (len(ACTIVE_RG_STATUSES) + 1), text=progress_text)
         logger.info(f"Fetching RMAs with status: {status_val}")
         batch = fetch_returngo_rmas(
             api_key=api_key,
@@ -2496,7 +2496,7 @@ def main():
         c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 2, 2], vertical_alignment="center")
         
         with c1:
-            st.multiselect("Status", options=ACTIVE_STATUSES, key="status_multi", disabled=is_busy)
+            st.multiselect("Status", options=ACTIVE_RG_STATUSES, key="status_multi", disabled=is_busy)
         
         with c2:
             res_opts = []
