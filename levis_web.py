@@ -1569,6 +1569,60 @@ def clear_all_filters():
     st.session_state.search_query_input = ""
     st.session_state.active_filters = set()
 
+def normalize_search_value(value: Any) -> str:
+    """Normalizes a value for searching by converting to lowercase and stripping whitespace."""
+    text = "" if value is None else str(value)
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+def parse_search_terms(query: str) -> List[str]:
+    """Parses a search query into a list of individual terms, splitting by comma or newline."""
+    if not query:
+        return []
+    terms: List[str] = []
+    for raw_term in re.split(r"[,\r\n]+", str(query)):
+        term = normalize_search_value(raw_term)
+        if term:
+            terms.append(term)
+    return terms
+
+def build_search_mask(df: pd.DataFrame, query: str) -> pd.Series:
+    """Builds a boolean mask for the DataFrame based on a search query."""
+    normalized_query = normalize_search_value(query)
+    if not normalized_query:
+        return pd.Series(True, index=df.index)
+
+    search_columns = ["rma_id", "order_name", "tracking_number", "customer_name", "client_id"]
+    normalized_series = {
+        col: df[col].astype(str).map(normalize_search_value) for col in search_columns if col in df.columns
+    }
+
+    terms = parse_search_terms(query)
+    if len(terms) <= 1:
+        # Single-term search: use 'contains' for partial matching across all search columns.
+        combined_mask = pd.Series(False, index=df.index)
+        for series in normalized_series.values():
+            combined_mask |= series.str.contains(normalized_query, na=False, regex=False)
+        return combined_mask
+    
+    # Multi-term search: use 'isin' for exact, full-term matching.
+    term_set = set(terms)
+    hashless_terms = {term.lstrip("#") for term in terms}
+    
+    # Initialize an empty mask.
+    combined_mask = pd.Series(False, index=df.index)
+
+    # Apply 'isin' check for each searchable column.
+    for col, series in normalized_series.items():
+        if col == "order_name":
+            # Special handling for order numbers which might have a '#' prefix.
+            order_hashless = series.str.lstrip("#")
+            combined_mask |= series.isin(term_set) | order_hashless.isin(hashless_terms)
+        else:
+            # Standard exact match for other fields.
+            combined_mask |= series.isin(term_set)
+
+    return combined_mask
+
 def toggle_filter(filter_name: str):
     """Adds or removes a filter from the active set."""
     if "active_filters" not in st.session_state:
@@ -1584,282 +1638,246 @@ def toggle_filter(filter_name: str):
 # ─────────────────────────────────────────────
 def inject_custom_css():
     """Injects custom CSS for enhanced UI styling."""
+    accent = "#57a6ff"
+    accent_dark = "#1f4479"
+    rgb_accent = "87, 166, 255"
+
     st.markdown(
-        """
+        f"""
         <style>
-        /* Top header with softer sapphire gradient and less heavy contrast */
-        .main-header {
-            background: linear-gradient(90deg,
-                #1f4479 0%, /* Softer Navy */
-                #88b5ff 100%); /* Lighter Sapphire */
-            padding: 20px;
+        @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600&display=swap');
+
+        :root {{
+            /* Crisp but lighter dark palette */
+            --bg:        #1b3150;   /* calmer page background */
+            --bg2:       #243f63;   /* sidebar / panels */
+            --bg3:       #2f567c;   /* cards and surfaces */
+            --border:    #3f5f86;   /* softer border */
+            --border2:   #5280a4;   /* secondary border */
+            --text:      #e9f1fb;   /* softer white */
+            --muted:     #9bb1cc;   /* calmer muted */
+            --dim:       #96aebc;   /* dim text */
+            --accent:    {accent};
+            --accent-dk: {accent_dark};
+            --green:     #4dc37b;
+            --amber:     #f3c75a;
+            --red:       #f28c8b;
+            --purple:    #8a7eff;
+            --blue:      #5b97ff;
+            --font:      'Barlow', sans-serif;
+            --font-cond: 'Barlow Condensed', sans-serif;
+            --mono:      'IBM Plex Mono', monospace;
+        }}
+
+        html, body, [class*="css"] {{
+            font-family: var(--font) !important;
+            background-color: var(--bg) !important;
+            color: var(--text) !important;
+        }}
+
+        #MainMenu, footer {{ visibility: hidden; }}
+        .stDeployButton {{ display: none !important; }}
+        .block-container {{ padding: 2rem 1.5rem 4rem !important; max-width: 100% !important; }}
+
+        /* Header */
+        .main-header h1 {{
+            font-family: var(--font-cond);
+            font-size: 2.2rem;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            color: var(--accent);
             text-align: center;
+            padding: 1rem 0;
+            margin-bottom: 1rem;
+            background: linear-gradient(135deg, {accent_dark}22 0%, {accent}11 50%, transparent 100%);
+            border-bottom: 2px solid {accent}44;
+        }}
+
+        /* Connection status bar */
+        .connection-status {{
+            font-family: var(--mono);
+            font-size: 0.75rem;
+            color: var(--muted);
+            text-align: center;
+            margin-bottom: 1.5rem;
+        }}
+
+        /* Metric cards */
+        .metric-card {{
+            background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.02));
+            border: 1px solid var(--border);
             border-radius: 10px;
-            margin-bottom: 10px;
-            box-shadow: 0 0 14px rgba(31, 57, 104, 0.28), 0 0 18px rgba(136, 181, 255, 0.18);
+            padding: 1rem 1rem 0.6rem;
+            text-align: center;
             position: relative;
             overflow: hidden;
-        }
-        
-        .main-header::before {
-            content: '✨';
-            position: absolute; font-size: 12px;
-            animation: sparkle 2.5s infinite linear;
-            left: 15%; top: 30%;
-        }
-        
-        .main-header::after {
-            content: '✨';
-            position: absolute; font-size: 14px;
-            animation: sparkle 2s infinite linear 0.5s;
-            right: 20%; bottom: 25%;
-        }
-        
-        @keyframes sparkle {
-            0%, 100% { opacity: 0; }
-            50% { opacity: 1; }
-        }
-        
-        .main-header h1 {
-            color: #ffffff;
-            font-weight: bold; margin: 0;
-            text-shadow: 0 0 10px rgba(255, 255, 255, 0.8);
-        }
-        
-        /* Connection status bar */
-        .connection-status {
-            background: rgba(38, 58, 92, 0.82);
-            border: 1px solid rgba(133, 182, 242, 0.25);
-            border-radius: 8px;
-            padding: 10px;
-            text-align: center;
-            margin-bottom: 20px;
-            color: #e2f4ff;
-            font-size: 14px;
-        }
-        
-        /* Red neon power button */
-        .power-btn {
-            background-color: rgba(255, 75, 75, 0.14);
-            border: 2px solid #ff7a7a;
-            border-radius: 8px;
-            padding: 10px;
-            color: #ff9c9c;
-            font-weight: bold;
-            box-shadow: 0 0 12px rgba(255, 122, 122, 0.32);
             cursor: pointer;
-            transition: all 0.3s;
-        }
-        
-        .power-btn:hover {
-            background-color: rgba(255, 102, 102, 0.28);
-            box-shadow: 0 0 20px rgba(255, 122, 122, 0.5);
-        }
-        
-        /* Metric cards */
-        .metric-card {
-            --card-accent: #73c0ff;
-            --count-color: #d1ecff;
-            background: linear-gradient(145deg, rgba(33, 56, 89, 0.9), rgba(58, 86, 128, 0.92));
-            border: 1px solid rgba(115, 192, 255, 0.25);
-            border-radius: 10px;
-            padding: 15px;
-            text-align: center;
-            box-shadow: 0 6px 14px rgba(0, 0, 0, 0.18);
-            transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
-            cursor: pointer;
-            margin-bottom: 10px;
-        }
-
-        .metric-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 18px rgba(0, 0, 0, 0.22);
-            border-color: rgba(115, 192, 255, 0.55);
-        }
-        
-        .metric-card.selected {
-            border: 2px solid rgba(193, 228, 255, 0.9);
-            box-shadow: 0 0 0 2px rgba(115, 192, 255, 0.22), 0 0 16px rgba(115, 192, 255, 0.18);
-            background: linear-gradient(145deg, rgba(40, 62, 98, 0.96), rgba(85, 125, 170, 0.92));
-        }
-        
-        .metric-card .count {
-            font-size: 32px;
-            font-weight: bold;
-            color: var(--count-color);
-            margin-bottom: 5px;
-            text-shadow: 0 0 8px color-mix(in srgb, var(--count-color) 45%, transparent);
-        }
-        
-        .metric-card .label {
-            font-size: 14px;
-            color: #c5d4eb;
-            text-transform: uppercase;
-        }
-        
-        .metric-card .updated {
-            font-size: 11px;
-            color: #8fa7c3;
-            margin-top: 5px;
-        }
-        
-        /* Wrapper for filter buttons to apply hover effect */
-        .filter-button-wrapper {
-            transition: transform 0.2s, box-shadow 0.2s;
-        }
-        .filter-button-wrapper:hover {
+            transition: border-color 0.18s, background 0.18s, box-shadow 0.18s, transform 0.12s;
+            box-shadow: 0 6px 18px rgba(2,6,23,0.08);
+        }}
+        .metric-card:hover {{
+            border-color: var(--accent);
+            background: rgba({rgb_accent},0.06);
+            box-shadow: 0 10px 30px rgba(2,6,23,0.12);
             transform: translateY(-3px);
-            box-shadow: 0 6px 10px rgba(0, 0, 0, 0.4);
-        }
+        }}
+        .metric-card.selected {{
+            border-color: var(--accent);
+            background: rgba({rgb_accent},0.12);
+        }}
+        .metric-card .count {{
+            font-family: var(--font-cond);
+            font-size: 2.2rem; font-weight: 800;
+            color: var(--text); line-height: 1;
+            transition: color 0.15s;
+        }}
+        .metric-card .label {{
+            font-size: 0.78rem; font-weight: 600;
+            text-transform: uppercase; letter-spacing: 0.06em;
+            color: var(--muted); margin-top: 0.35rem;
+        }}
+        .metric-card.selected .count {{ color: var(--accent); }}
 
-        .metric-filter-toggle [data-testid="stCheckbox"] {
-            border: 1px solid rgba(165, 190, 229, 0.45);
+        /* Filter button (invisible underneath metric card) */
+        .filter-button-wrapper .stButton button {{
+            opacity: 0 !important;
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            width: 100%; height: 100%;
+            cursor: pointer !important;
+        }}
+        .metric-filter-toggle {{ position: relative; }}
+        .metric-filter-toggle [data-testid="stCheckbox"] {{
+            position: absolute;
+            top: 5px; right: 5px;
+        }}
+
+        /* Sidebar */
+        [data-testid="stSidebar"] {{
+            background: var(--bg2) !important;
+            border-right: 1px solid var(--border) !important;
+        }}
+        [data-testid="stSidebar"] .stButton button {{
+            width: 100%;
+        }}
+
+        /* General UI Elements */
+        .stButton button {{
+            background: var(--bg3) !important;
+            border: 1px solid var(--border) !important;
+            color: var(--text) !important;
+            font-family: var(--font) !important;
+            font-size: 0.82rem !important;
+            border-radius: 6px !important;
+            transition: background 0.15s, border-color 0.15s;
+        }}
+        .stButton button:hover {{
+            border-color: var(--accent) !important;
+            background: rgba({rgb_accent},0.1) !important;
+        }}
+        button[kind="primary"] {{
+            background: var(--accent) !important;
+            border-color: var(--accent) !important;
+            color: #000 !important;
+            font-weight: 700 !important;
+        }}
+
+        div[data-testid="stExpander"] {{
+            background: var(--bg3) !important;
+            border: 1px solid var(--border) !important;
+            border-radius: 6px !important;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
+        }}
+
+        .stDataFrame {{
+            border: 1px solid var(--border) !important;
+            border-radius: 6px !important;
+        }}
+
+        /* Panels and Logs */
+        .api-panel, .perf-metrics, .activity-log {{
+            background: var(--bg3);
+            border: 1px solid var(--border);
             border-radius: 8px;
-            padding: 6px 8px;
-            background: rgba(22, 34, 54, 0.82);
-        }
-
-        .metric-filter-toggle [data-testid="stCheckbox"] label {
-            color: #e7eff9;
-            font-size: 12px;
+            padding: 12px;
+            margin-bottom: 10px;
+        }}
+        .api-panel h3 {{
+            color: var(--accent);
+            font-family: var(--mono);
+            font-size: 0.82rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            margin-bottom: 8px;
+        }}
+        .api-setting {{
+            margin-bottom: 8px;
+            padding: 7px 9px;
+            background: rgba(0,0,0,0.2);
+            border-radius: 5px;
+        }}
+        .api-setting-label {{
+            color: var(--muted);
+            font-family: var(--mono);
+            font-size: 0.65rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+        }}
+        .api-setting-value {{
+            color: var(--accent);
+            font-family: var(--mono);
             font-weight: 600;
-        }
+            font-size: 0.78rem;
+        }}
 
-        .metric-filter-toggle [data-testid="stCheckbox"] input:focus-visible + div {
-            outline: 2px solid #ffffff;
-            outline-offset: 2px;
-        }
-        
-        /* Performance metrics inline */
-        .perf-metrics {
+        .perf-metrics {{
             display: flex;
             justify-content: space-around;
-            align-items: center;
-            background: rgba(24, 40, 62, 0.86);
-            border: 1px solid rgba(104, 155, 215, 0.20);
-            border-radius: 8px;
-            padding: 10px;
-            margin-top: 10px;
-        }
-        
-        .perf-metric {
-            text-align: center;
-            padding: 0 15px;
-        }
-        
-        .perf-metric .value {
-            font-size: 18px;
-            font-weight: bold;
-            color: #6bd7ff;
-        }
-        
-        .perf-metric .label {
-            font-size: 11px;
-            color: #b2c6d9;
-            text-transform: uppercase;
-        }
-        
-        /* Activity log terminal style */
-        .activity-log {
-            background-color: #071622;
-            color: #8ee8ff;
-            padding: 15px;
-            border-radius: 8px;
-            font-family: "Courier New", monospace;
+        }}
+        .perf-metric {{ text-align: center; }}
+        .perf-metric .value {{ font-family:var(--mono); font-size:1rem; font-weight:700; color:var(--blue); }}
+        .perf-metric .label {{ font-family:var(--mono); font-size:0.6rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.07em; }}
+
+        .activity-log pre {{
+            background-color: var(--bg2) !important;
+            color: var(--green) !important;
+            font-family: var(--mono) !important;
             font-size: 12px;
             max-height: 300px;
             overflow-y: auto;
-            border: 1px solid rgba(94, 194, 255, 0.35);
-            box-shadow: 0 0 10px rgba(15, 142, 210, 0.22);
-        }
-        
-        /* API Details panel */
-        .api-panel {
-            background: rgba(26, 34, 52, 0.94);
-            border: 1px solid rgba(100, 170, 230, 0.22);
-            border-radius: 10px;
-            padding: 15px;
-            margin-bottom: 15px;
-        }
-        
-        .api-panel h3 {
-            color: #8ed8ff;
-            margin-bottom: 10px;
-            font-size: 16px;
-        }
-        
-        .api-setting {
-            margin-bottom: 10px;
-            padding: 8px;
-            background: rgba(30, 42, 62, 0.74);
-            border-radius: 5px;
-        }
-        
-        .api-setting-label {
-            color: #c0d4ea;
-            font-size: 12px;
-            margin-bottom: 3px;
-        }
-        
-        .api-setting-value {
-            color: #93e1ff;
-            font-weight: bold;
-            font-size: 14px;
-        }
-        
+            border: 1px solid var(--border2);
+            padding: 10px;
+            border-radius: 6px;
+        }}
+
         /* Table actions */
-        .table-actions-left {
-            display: flex;
-            gap: 10px;
-            margin-bottom: 10px;
-        }
-        
-        .rows-count {
-            font-size: 14px;
-            color: #d2dbe5;
-            margin-bottom: 10px;
-        }
-        
-        .rows-count .value {
-            font-weight: bold;
-            color: #95e1ff;
-        }
-        
-        .sync-time-bar {
-            background: rgba(26, 38, 58, 0.92);
-            border: 1px solid rgba(100, 140, 190, 0.22);
+        .table-actions-left {{ display: flex; gap: 10px; margin-bottom: 10px; }}
+        .rows-count {{ font-size: 14px; color: var(--muted); margin-bottom: 10px; }}
+        .rows-count .value {{ font-weight: bold; color: var(--green); }}
+        .sync-time-bar {{
+            background: var(--bg2);
+            border: 1px solid var(--border);
             border-radius: 5px;
             padding: 8px;
             text-align: center;
-            color: #b8c6da;
+            color: var(--dim);
             font-size: 12px;
             margin-top: 10px;
-        }
+        }}
 
         .busy-overlay-main,
-        .busy-overlay-sidebar {
+        .busy-overlay-sidebar {{
             position: fixed;
             background: rgba(0, 0, 0, 0.45);
             z-index: 9997;
             pointer-events: none;
             backdrop-filter: blur(1px);
-        }
+        }}
+        .busy-overlay-main {{ top: 0; left: max(21rem, 20%); right: 0; bottom: 0; }}
+        .busy-overlay-sidebar {{ top: 0; left: 0; width: min(21rem, 20%); bottom: 0; }}
 
-        .busy-overlay-main {
-            top: 0;
-            left: max(21rem, 20%);
-            right: 0;
-            bottom: 0;
-        }
-
-        .busy-overlay-sidebar {
-            top: 0;
-            left: 0;
-            width: min(21rem, 20%);
-            bottom: 0;
-        }
-
-        .processing-banner {
+        .processing-banner {{
             position: sticky;
             top: 0.5rem;
             z-index: 10000;
@@ -1871,7 +1889,6 @@ def inject_custom_css():
             color: #fde68a;
             font-weight: 600;
         }
-
         /* Sidebar collapse/expand control hardening for Streamlit 1.54+ */
         [data-testid="stSidebarCollapseButton"],
         [data-testid="stExpandSidebarButton"] {
@@ -1883,36 +1900,14 @@ def inject_custom_css():
             opacity: 1 !important;
         }
 
-        [data-testid="stSidebarCollapseButton"] {
-            width: 2rem !important;
-            height: 2rem !important;
-            border-radius: 999px !important;
-            background: rgba(18, 36, 64, 0.95) !important;
-            border: 1px solid rgba(225, 236, 255, 0.62) !important;
-            box-shadow: 0 0 0 2px rgba(10, 28, 55, 0.30), 0 0 10px rgba(123, 214, 255, 0.28) !important;
-        }
-
         [data-testid="stSidebarCollapseButton"] button,
         [data-testid="stExpandSidebarButton"] {
             color: #ffffff !important;
-            background: rgba(15, 28, 52, 0.94) !important;
-            border: 1px solid rgba(225, 236, 255, 0.72) !important;
-            border-radius: 999px !important;
-            box-shadow: 0 0 0 2px rgba(10, 24, 46, 0.30), 0 0 10px rgba(123, 214, 255, 0.30) !important;
-            width: 2rem !important;
-            height: 2rem !important;
-            min-width: 2rem !important;
-            min-height: 2rem !important;
-            display: inline-flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            pointer-events: auto !important;
-            opacity: 1 !important;
         }
 
         [data-testid="stSidebarCollapseButton"] button:hover,
         [data-testid="stExpandSidebarButton"]:hover {
-            background: rgba(17, 36, 74, 0.96) !important;
+            background: var(--bg3) !important;
             border-color: #ffffff !important;
         }
 
@@ -2104,7 +2099,7 @@ def main():
     # Top header with blue-red gradient and sparkles
     st.markdown(
         """
-        <div class="main-header">
+        <div class="main-header" style="margin-bottom: 0;">
             <h1>LEVI'S RETURNGO OPS DASHBOARD</h1>
         </div>
         """,
@@ -2117,7 +2112,7 @@ def main():
     # Connection status bar
     st.markdown(
         f"""
-        <div class="connection-status">
+        <div class="connection-status" style="margin-top: 0;">
             🟢 Connected to store: <strong>{STORE_URL}</strong> | Accessed: <strong>{format_date(page_access_time, "%Y-%m-%d %H:%M:%S")}</strong>
         </div>
         """,
@@ -2293,7 +2288,7 @@ def main():
         
         # Activity log in terminal-style box
         st.subheader("📋 Activity Log")
-        st.markdown("<div class='activity-log'>", unsafe_allow_html=True)
+        st.markdown("<div class='activity-log' style='background: var(--bg2);'>", unsafe_allow_html=True)
         if st.session_state.ops_log:
             log_text = "\n".join(st.session_state.ops_log[-20:])
             st.markdown(f"<pre style='margin: 0; white-space: pre-wrap;'>{html_lib.escape(log_text)}</pre>", unsafe_allow_html=True)
@@ -2477,19 +2472,18 @@ def main():
 
         # Search bar and View All button
     st.markdown("---")
+    st.markdown("<div style='font-size: 0.8rem; color: var(--dim-text); margin-bottom: 5px;'>Search by RMA, Order, Tracking, Client ID, or Customer. Paste a comma/newline separated list for multi-search.</div>", unsafe_allow_html=True)
     sc1, sc3 = st.columns([8, 2], vertical_alignment="center")
     with sc1:
         st.text_input(
             "Search",
-            placeholder="🔍 Search Order, RMA, or Tracking...",
+            placeholder="🔍 Search by RMA, Order, Tracking, Client ID, or Customer...",
             label_visibility="collapsed",
             key="search_query_input",
             disabled=is_busy,
         )
     with sc3:
-        if st.button("📋 Clear All Filters", width='stretch', type="secondary", disabled=is_busy):
-            clear_all_filters()
-            st.rerun()
+        st.button("📋 Clear All Filters", on_click=clear_all_filters, width='stretch', type="secondary", disabled=is_busy)
 
     # Additional filters expander
     with st.expander("Additional filters", expanded=False):
@@ -2611,6 +2605,7 @@ def main():
         display_df["Tracking Number"] = display_df["Tracking Number"].apply(create_tracking_url)
         
         render_data_table(display_df, display_cols)
+        render_data_table(display_df)
     else:
         st.warning("No RMAs match the current filter.")
 
@@ -2619,6 +2614,29 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     """Renders the main data table with all interactions."""
     
     # UPDATED base_column_config with new columns
+    display_cols = [
+        "No",
+        "RMA ID",
+        "Order",
+        "Customer Name",
+        "RMA Status",
+        "Requested date",
+        "Approved date",
+        "Received date",
+        "Done date",
+        "Client ID",
+        "Inbound Status",
+        "Inbound update Date",
+        "Tracking Number",
+        "Tracking Status",
+        "Days since requested",
+        "Last RMA Update",
+        "resolutionType",
+        "Days since credit",
+        "Resolution actioned",
+        "Is Tracking Updated",
+        "failures",
+    ]
     base_column_config = {
         "No": st.column_config.TextColumn("No"),
         "RMA ID": st.column_config.LinkColumn(
@@ -2823,16 +2841,30 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         
     styled_table = df_for_styling.style.apply(dataframe_styler, axis=None)
 
-    # Display highlighting logic
-    st.markdown("""
-    **Row Highlighting Logic:**
-    - **Light Orange row:** `RMA Status` = `Pending`.
-    - **Green:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` < 30.
-    - **Neon Blue:** `Resolution Type` = `RefundToStoreCredit`, `Resolution Action` = `Yes`, and `Days since credited` >= 30.
-    - **Orange on 'Is Tracking Updated':** "OPT" is found in the timeline comments.
-    - **Yellow:** `NO_RESOLUTION`.
-    - **Red:** Failures containing "COURIER_CANCELLED" or `Tracking Status` is 'No tracking number'.
-    """)
+    # Highlighting logic table
+    st.markdown("##### Row Highlighting Logic")
+    highlight_data = {
+        "Color": ["🟠 Light Orange", "🟢 Green", "🔵 Neon Blue", "🟡 Yellow", "🔴 Red", "🟠 Orange (Cell)"],
+        "Condition": [
+            "`RMA Status` is `Pending`",
+            "`Resolution` is `RefundToStoreCredit`, `Actioned` is `Yes`, and `Days since credited` < 30",
+            "`Resolution` is `RefundToStoreCredit`, `Actioned` is `Yes`, and `Days since credited` >= 30",
+            "Failure type is `NO_RESOLUTION`",
+            "Failure is `COURIER_CANCELLED` or `MISSING_TRACKING`",
+            "'OPT' tracking number found in `Last RMA Update` comment"
+        ],
+        "Count": [
+            len(df_for_styling[df_for_styling['RMA Status'].astype(str).str.lower() == 'pending']),
+            len(df_for_styling[(df_for_styling['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & (df_for_styling['Resolution actioned'] == 'Yes') & (df_for_styling['Days since credit'] < 30)]),
+            len(df_for_styling[(df_for_styling['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & (df_for_styling['Resolution actioned'] == 'Yes') & (df_for_styling['Days since credit'] >= 30)]),
+            len(df_for_styling[df_for_styling['failures'].str.contains("NO_RESOLUTION", na=False)]),
+            len(df_for_styling[df_for_styling['failures'].str.contains("COURIER_CANCELLED|MISSING_TRACKING", na=False) | (df_for_styling['Tracking Status'] == 'No tracking number')]),
+            len(df_for_styling[df_for_styling['Last RMA Update'].str.contains("OPT", na=False)])
+        ]
+    }
+    highlight_df = pd.DataFrame(highlight_data)
+    st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=True)
+
 
     # The dataframe passed to st.dataframe should have the columns we want to show
     # This also fixes the ArrowInvalid error by removing the complex 'json_data' column

@@ -32,9 +32,12 @@ import warnings
 import concurrent.futures
 import altair as alt
 
+# Import the full suite of shared components from the core library
 from returngo_core import (
     DISPLAY_TZ, DISPLAY_TZ_NAME, PN_BASE, PN_INBOUND_STATUS, ACTIVE_RG_STATUSES,
     UserSettings, PerformanceMetrics, RateLimiter,
+    DISPLAY_TZ, DISPLAY_TZ_NAME, PN_BASE, PN_INBOUND_STATUS, ACTIVE_RG_STATUSES, COURIER_STATUS_OPTIONS,
+    UserSettings, PerformanceMetrics,
     safe_get, safe_parse_date_iso, format_date, compute_days_since, get_event_date,
     get_received_date, get_credit_date, get_resolution_types, has_tracking_update_comment,
     get_tracking_number_with_indicator, get_last_rma_update, is_resolution_actioned,
@@ -249,6 +252,7 @@ def run_update_sequence(store_key: str, rma_id: str, new_tracking_number: str):
         append_ops_log(f"API Call: GET /rma/{rma_id}")
 
         rma_data = get_rma_by_id(store_key, rma_id)
+        rma_data = __import__("returngo_core").get_rma_by_id(get_requests_session(), rg_headers(store_key), rma_id, PERFORMANCE_FILE)
         if not rma_data:
             raise Exception(f"Fetch failed: RMA {rma_id} not found or API error.")
 
@@ -270,6 +274,7 @@ def run_update_sequence(store_key: str, rma_id: str, new_tracking_number: str):
         append_ops_log(f"API Call: PUT /shipment/{shipment_id}")
         
         success, message = core_push_tracking_update(rg_headers(store_key), shipment_id, new_tracking_number)
+        success, message = __import__("returngo_core").push_tracking_update(rg_headers(store_key), shipment_id, new_tracking_number)
         if not success:
             raise Exception(f"Update failed: {message}")
 
@@ -281,6 +286,7 @@ def run_update_sequence(store_key: str, rma_id: str, new_tracking_number: str):
         comment_html = f"<b>Tracking Updated — {ts_comment}</b><br>Prev: {old_tracking}<br>New: {new_tracking_number}<br>Carrier: CourierGuy"
         
         comment_success = post_rma_comment(store_key, rma_id, comment_html)
+        comment_success = __import__("returngo_core").post_rma_comment(get_requests_session(), rg_headers(store_key), rma_id, comment_html, PERFORMANCE_FILE)
         
         if comment_success:
             append_ops_log("Timeline comment added to RMA record")
@@ -489,6 +495,8 @@ def _process_rma_for_df(rma_summary: dict, store_key: str) -> Optional[dict]:
     if not rma_id:
         return None
     detail = get_rma_by_id(store_key, rma_id) or rma_summary
+        return None    
+    detail = __import__("returngo_core").get_rma_by_id(get_requests_session(), rg_headers(store_key), rma_id, PERFORMANCE_FILE) or rma_summary
     status  = safe_get(detail, "rmaSummary.status") or detail.get("status", "")
     courier_status = None
     if status.lower() in ("approved", "received"):
@@ -518,6 +526,7 @@ def fetch_and_cache_store_data(store_key: str) -> pd.DataFrame:
         progress_text = f"{store_name}...fetching {status.lower()} RMAs..."
         progress.progress((i + 1) / (len(ACTIVE_RG_STATUSES) + 1), text=progress_text)
         batch = fetch_returngo_rmas(store_key, status=status)
+        batch = __import__("levis_web").fetch_returngo_rmas(RETURNGO_API_KEY, STORE_CONFIG[store_key]["shopify_url"], status=status)
         all_rmas.extend(batch)
         progress_text = f"{store_name}...fetching {status.lower()} RMAs [{len(batch)}]."
         progress.progress((i + 1) / (len(ACTIVE_RG_STATUSES) + 1), text=progress_text)
@@ -606,6 +615,7 @@ def perform_incremental_sync(store_key: str):
     for i, status in enumerate(ACTIVE_RG_STATUSES):
         progress.progress((i + 1) / (len(ACTIVE_RG_STATUSES) + 1), text=f"Checking for {status} updates…")
         batch = fetch_returngo_rmas(store_key, status=status, since_dt=last_sync)
+        batch = __import__("levis_web").fetch_returngo_rmas(RETURNGO_API_KEY, STORE_CONFIG[store_key]["shopify_url"], status=status, updated_since=last_sync.isoformat())
         updated_rmas_list.extend(batch)
 
     if not updated_rmas_list:
@@ -1353,6 +1363,7 @@ def show_rma_actions_dialog(row_data: pd.Series, store_key: str):
             if st.form_submit_button("Post Comment"):
                 if new_comment.strip():
                     ok = post_rma_comment(store_key, rma_id, new_comment)
+                    ok = __import__("returngo_core").post_rma_comment(get_requests_session(), rg_headers(store_key), rma_id, new_comment, PERFORMANCE_FILE)
                     if ok:
                         st.success("Posted!")
                         append_ops_log(f"Comment posted to RMA {rma_id} [{cfg['display_name']}]")
@@ -2438,6 +2449,7 @@ def main():
 
                 with st.spinner(f"Checking {sync_check_status} count for {store_name}..."):
                     api_rmas = fetch_returngo_rmas(store_key, status=sync_check_status)
+                    api_rmas = __import__("levis_web").fetch_returngo_rmas(RETURNGO_API_KEY, STORE_CONFIG[store_key]["shopify_url"], status=sync_check_status)
                     api_count = len(api_rmas)
                     local_count = 0
                     if is_data_loaded:
