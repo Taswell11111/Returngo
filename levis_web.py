@@ -37,7 +37,7 @@ from returngo_core import (
     get_received_date, get_credit_date, get_resolution_types, has_tracking_update_comment,
     get_tracking_number_with_indicator, get_last_rma_update, is_resolution_actioned,
     extract_order_name, extract_customer_name, check_for_flagged_comment,
-    api_url, returngo_limiter, update_rate_limit_info, get_requests_session, get_pn_session, fetch_returngo_rmas as core_fetch_returngo_rmas,
+    api_url, returngo_limiter, update_rate_limit_info, get_requests_session, get_pn_session,
     get_rma_by_id as core_get_rma_by_id, post_rma_comment as core_post_rma_comment, push_tracking_update as core_push_tracking_update,
     scrape_parcel_ninja_status, get_shipment_status,
     _load_file, _save_file, update_perf_metric,
@@ -222,9 +222,101 @@ def has_tracking_number_update(rma_data: dict) -> bool:
 # ─────────────────────────────────────────────
 # ⑦ RETURNGO API CALLS
 # ─────────────────────────────────────────────
-def fetch_returngo_rmas(*args, **kwargs):
-    """Wrapper to call the core fetch function with the performance file path."""
-    return core_fetch_returngo_rmas(*args, perf_file=PERFORMANCE_FILE, **kwargs)
+def fetch_returngo_rmas(
+    api_key: str,
+    store_url: str,
+    status: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    updated_since: Optional[str] = None,
+    max_pages: int = 99999,
+    pagesize: int = 100,
+) -> List[dict]:
+    """
+    Fetches RMA pages from ReturnGO API using the correct endpoint structure.
+    """
+    all_rmas = []
+    session = get_requests_session()
+    page = 1
+    cursor = None
+
+    while page <= max_pages:
+        returngo_limiter.wait_if_needed()
+        
+        # Build params according to API spec
+        params = {
+            "pagesize": str(pagesize)
+        }
+        
+        if cursor:
+            params["cursor"] = cursor
+        
+        if status:
+            params["status"] = status
+        
+        created_at_filters = []
+        if start_date:
+            created_at_filters.append(f"gte:{start_date}")
+        if end_date:
+            created_at_filters.append(f"lte:{end_date}")
+        if created_at_filters:
+            params["rma_created_at"] = ",".join(created_at_filters)
+
+        if updated_since:
+            params["rma_updated_at"] = f"gte:{updated_since}"
+
+        try:
+            start_time = time.time()
+            resp = session.get(
+                "https://api.returngo.ai/rmas",
+                headers={
+                    "x-api-key": api_key,
+                    "x-shop-name": store_url,
+                    "Content-Type": "application/json",
+                },
+                params=params,
+                timeout=60,
+            )
+            api_time = time.time() - start_time
+            update_perf_metric(PERFORMANCE_FILE, api_time)
+            
+            update_rate_limit_info(resp.headers)
+
+            if resp.status_code == 429:
+                logger.warning(f"Rate limit hit on page {page}. Sleeping 60s.")
+                __import__("returngo_core").RATE_LIMIT_HIT.set()
+                time.sleep(60)
+                __import__("returngo_core").RATE_LIMIT_HIT.clear()
+                continue
+
+            resp.raise_for_status()
+            data = resp.json()
+            rmas = data.get("rmas", [])
+            
+            if not rmas:
+                logger.info(f"No more RMAs on page {page}. Ending fetch.")
+                break
+
+            all_rmas.extend(rmas)
+            logger.info(f"Page {page}: fetched {len(rmas)} RMAs (total so far: {len(all_rmas)})")
+            
+            # Check for cursor to continue pagination
+            cursor = data.get("next_cursor")
+            if not cursor:
+                break
+                
+            page += 1
+
+        except requests.exceptions.HTTPError as http_err:
+            logger.error(f"HTTP error on page {page}: {http_err}", exc_info=True)
+            break
+        except Exception as e:
+            logger.error(f"Error fetching page {page}: {e}", exc_info=True)
+            break
+
+    logger.info(f"Fetch completed. Total RMAs retrieved: {len(all_rmas)}")
+    return all_rmas
+
 
 def get_rma_by_id(api_key: str, store_url: str, rma_id: str) -> Optional[dict]:
     headers = {"x-api-key": api_key, "x-shop-name": store_url, "Content-Type": "application/json"}
@@ -1735,7 +1827,7 @@ def inject_custom_css():
         .api-setting-value {{
             color: var(--accent);
             font-family: var(--mono);
-            font-weight: 600;
+            font-weight: 600; 
             font-size: 0.78rem;
         }}
 
@@ -1796,13 +1888,12 @@ def inject_custom_css():
             background: rgba(82, 58, 0, 0.9);
             color: #fde68a;
             font-weight: 600;
-        }
-        /* Sidebar collapse/expand control hardening for Streamlit 1.54+ */
+        }}
         [data-testid="stSidebarCollapseButton"],
         [data-testid="stExpandSidebarButton"] {
-            position: fixed !important;
-            top: 0.9rem !important;
-            left: 0.65rem !important;
+            position: fixed !important; /* position */
+            top: 0.9rem !important; /* position */
+            left: 0.65rem !important; /* position */
             z-index: 10003 !important;
             pointer-events: auto !important;
             opacity: 1 !important;
@@ -2513,7 +2604,6 @@ def main():
         display_df["Tracking Number"] = display_df["Tracking Number"].apply(create_tracking_url)
         
         render_data_table(display_df, display_cols)
-        render_data_table(display_df)
     else:
         st.warning("No RMAs match the current filter.")
 
