@@ -472,7 +472,7 @@ def push_tracking_update(
         return False, str(e)
 
 # ─────────────────────────────────────────────
--- PARCELNINJA API CLIENT
+# PARCELNINJA API CLIENT
 # ─────────────────────────────────────────────
 
 def _fetch_pn_inbound_events(

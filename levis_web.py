@@ -22,8 +22,8 @@ import logging
 import html as html_lib
 import base64
 import warnings
-from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from pathlib import Path, PurePath
+from datetime import datetime, timedelta, timezone, date
 from packaging import version
 from typing import Optional, Tuple, Dict, Set, Union, Any, Mapping, List, Literal
 import concurrent.futures
@@ -31,7 +31,7 @@ import altair as alt
 from urllib.parse import parse_qs, unquote, urlparse
 
 from returngo_core import (
-    DISPLAY_TZ, DISPLAY_TZ_NAME, ACTIVE_RG_STATUSES, COURIER_STATUS_OPTIONS, RG_RPS,
+    DISPLAY_TZ, DISPLAY_TZ_NAME, ACTIVE_RG_STATUSES, COURIER_STATUS_OPTIONS, RG_RPS, RATE_LIMIT_INFO,
     UserSettings, PerformanceMetrics,
     safe_get, safe_parse_date_iso, format_date, compute_days_since, get_event_date,
     get_received_date, get_credit_date, get_resolution_types, has_tracking_update_comment,
@@ -253,13 +253,14 @@ def fetch_returngo_rmas(
         
         if status:
             params["status"] = status
-            
+        
+        created_at_filters = []
         if start_date:
-            params["rma_created_at"] = f"gte:{start_date}"
-            
+            created_at_filters.append(f"gte:{start_date}")
         if end_date:
-            # Consistent with start_date targeting rma_created_at
-            params["rma_created_at"] = f"lte:{end_date}"
+            created_at_filters.append(f"lte:{end_date}")
+        if created_at_filters:
+            params["rma_created_at"] = ",".join(created_at_filters)
 
         if updated_since:
             params["rma_updated_at"] = f"gte:{updated_since}"
@@ -400,7 +401,12 @@ def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, st
         "trackingNumber": tracking_number,
         "trackingURL": final_tracking_url,
     }
-    return core_push_tracking_update(headers, shipment_id, tracking_number)
+    # Aligning with bounty_web, which also includes a labelURL.
+    payload_full = {
+        **payload,
+        "labelURL": "https://sellerportal.dpworld.com/api/file-download?link=null", # Placeholder
+    }
+    return core_push_tracking_update(headers, shipment_id, new_tracking_number)
 
 def run_update_sequence(rma_id: str, new_tracking_number: str):
     try:
@@ -627,177 +633,6 @@ def fetch_inbound_events(
 
     return _fetch_pn_inbound_events(_session or get_pn_session(), {"Authorization": _build_parcelninja_auth_header()}, inbound_id_int)
 
-# ─────────────────────────────────────────────
-# ⑧ DATA FETCHING AND CACHING
-# ─────────────────────────────────────────────
-
-def get_incremental_since() -> Optional[datetime]:
-    """Compatibility helper for legacy sync tests and scripts."""
-    return st.session_state.get("last_sync_time")
-
-
-def fetch_rma_list(full: bool = False) -> Tuple[List[dict], bool, Optional[str]]:
-    """Compatibility wrapper that returns basic RMA summaries for active statuses."""
-    _ = full
-    all_rmas: List[dict] = []
-    try:
-        if not MY_API_KEY:
-            logger.error("Cannot fetch RMA list: API key is not configured.")
-            return [], False, "API key not configured" # type: ignore
-
-        for status_val in ACTIVE_STATUSES:
-            all_rmas.extend(
-                fetch_returngo_rmas(
-                    api_key=MY_API_KEY,
-                    store_url=STORE_URL,
-                    status=status_val,
-                )
-            )
-        return all_rmas, True, None
-    except Exception as exc:
-        logger.error("Failed to fetch RMA list: %s", exc, exc_info=True)
-        return [], False, str(exc)
-
-
-def should_refresh_detail(_rma_summary: dict, _since: Optional[datetime] = None) -> bool:
-    """Compatibility hook; current implementation always refreshes details."""
-    return True
-
-
-def fetch_rma_detail(rma_id: str, force: bool = False) -> Optional[dict]:
-    """Compatibility wrapper around single-RMA detail retrieval."""
-    _ = force
-    return get_rma_by_id(str(MY_API_KEY), STORE_URL, rma_id)
-
-
-def update_single_rma(rma_id: str) -> bool:
-    """Fetch latest detail for a single RMA and update the in-memory dataframe."""
-    if not rma_id:
-        return False
-
-    latest_detail = fetch_rma_detail(rma_id, force=True)
-    if not latest_detail:
-        append_ops_log(f"Failed to fetch latest data for RMA {rma_id}.")
-        return False
-
-    existing_df = st.session_state.get("rma_df")
-    if existing_df is None or existing_df.empty:
-        append_ops_log(f"Cannot update RMA {rma_id}: no base data loaded.")
-        return False
-
-    existing_rows = existing_df[existing_df["rma_id"].astype(str) == str(rma_id)]
-    if existing_rows.empty:
-        append_ops_log(f"RMA {rma_id} was not found in the current table.")
-        return False
-
-    base_row = existing_rows.iloc[0].to_dict()
-    status = safe_get(latest_detail, "rmaSummary.status") or latest_detail.get("status") or base_row.get("status", "")
-
-    updated_row = {
-        **base_row,
-        "rma_id": rma_id,
-        "store_url": safe_get(latest_detail, "rmaSummary.storeUrl") or latest_detail.get("storeUrl") or base_row.get("store_url"),
-        "status": status,
-        "created_at": safe_parse_date_iso(latest_detail.get("createdAt")) or base_row.get("created_at"),
-        "json_data": latest_detail,
-        "courier_status": base_row.get("courier_status"),
-    }
-
-    if str(status).lower() in {"done", "closed", "resolved"}:
-        st.session_state.rma_df = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)].copy()
-        append_ops_log(f"RMA {rma_id} moved out of open table after status '{status}'.")
-    else:
-        remaining_df = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)]
-        merged_df = pd.concat([remaining_df, pd.DataFrame([updated_row])], ignore_index=True)
-        st.session_state.rma_df = merged_df
-        append_ops_log(f"RMA {rma_id} refreshed.")
-
-    st.session_state.last_rma_update_time = datetime.now(timezone.utc)
-    update_sync_status("Idle", format_recent_sync_detail(), is_busy=False, log_activity=False)
-    return True
-
-
-def delete_rmas(rma_ids: Set[str]):
-    """No-op compatibility hook for legacy sync cleanup behavior."""
-    _ = rma_ids
-
-
-def get_local_ids_for_status(status: str) -> Set[str]:
-    """No-op compatibility hook for legacy sync cleanup behavior."""
-    _ = status
-    return set()
-
-
-def set_last_sync(sync_time: datetime):
-    """Store the last sync timestamp in session state."""
-    st.session_state.last_sync_time = sync_time
-
-
-def update_sync_status(phase: str, detail: str = "", is_busy: Optional[bool] = None, log_activity: bool = True):
-    """Update multi-phase sync status in session state and optionally log transitions."""
-    status = st.session_state.get("sync_status", {})
-    previous_phase = status.get("sync_phase")
-    previous_detail = status.get("sync_detail")
-    previous_busy = status.get("is_busy")
-
-    if is_busy is None:
-        is_busy = bool(previous_busy)
-
-    st.session_state.sync_status = {
-        "sync_phase": phase,
-        "sync_detail": detail,
-        "is_busy": is_busy,
-    }
-
-    changed = (phase != previous_phase) or (detail != previous_detail) or (is_busy != previous_busy)
-    if log_activity and changed:
-        suffix = f" — {detail}" if detail else ""
-        append_ops_log(f"Sync phase: {phase}{suffix}")
-
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def load_open_rmas() -> List[dict]:
-    """Compatibility cache function kept for legacy sync integrations."""
-    return []
-
-
-def perform_sync(full: bool = False, rerun: bool = True):
-    """Legacy sync entry point used by historical tests/integrations."""
-    status_message = st.empty()
-    progress = st.progress(0, text="Starting sync...")
-    since = None if full else get_incremental_since()
-    summaries, ok, err = fetch_rma_list(full=full)
-    if not ok:
-        status_message.error(f"❌ Sync failed: {err or 'Unknown error'}")
-        return
-
-    total = len(summaries)
-    for idx, summary in enumerate(summaries, start=1):
-        rma_id = summary.get("rmaId")
-        if not rma_id:
-            continue
-        if should_refresh_detail(summary, since):
-            fetch_rma_detail(rma_id, force=False)
-        progress.progress(idx / max(total, 1), text=f"Processing {idx}/{total}...")
-
-    if full:
-        stale_ids: Set[str] = set()
-        for status_val in ACTIVE_STATUSES:
-            stale_ids |= get_local_ids_for_status(status_val)
-        if stale_ids:
-            delete_rmas(stale_ids)
-
-    set_last_sync(datetime.now(timezone.utc))
-    load_open_rmas.clear()
-    if "rma_df" in st.session_state:
-        st.session_state.rma_df = None
-    st.session_state.pn_sync_prefetched_inbounds = None
-    st.session_state.pn_sync_prefetched_inbounds_range = None
-    status_message.success("✅ Sync Complete!")
-
-    if rerun:
-        st.rerun()
-
 @st.cache_data(ttl=43200, show_spinner=False)
 def fetch_and_cache_data() -> pd.DataFrame:
     """
@@ -819,7 +654,7 @@ def fetch_and_cache_data() -> pd.DataFrame:
 
     # 1. Fetch RMA lists for all active statuses
     all_rmas_list = []
-    for i, status_val in enumerate(ACTIVE_STATUSES):
+    for i, status_val in enumerate(ACTIVE_RG_STATUSES):
         # This progress bar will be shown only on a full cache miss
         progress_text = f"Fetching RMAs with status: {status_val}..."
         update_sync_status("Fetching ReturnGO data", progress_text, is_busy=True)
@@ -917,7 +752,7 @@ def update_single_rma(rma_id: str) -> bool:
     if not latest_detail:
         append_ops_log(f"Failed to fetch latest data for RMA {rma_id}.")
         return False
-
+    
     existing_df = st.session_state.get("rma_df")
     if existing_df is None or existing_df.empty:
         append_ops_log(f"Cannot update RMA {rma_id}: no base data loaded.")
@@ -925,9 +760,24 @@ def update_single_rma(rma_id: str) -> bool:
 
     status = safe_get(latest_detail, "rmaSummary.status") or latest_detail.get("status", "")
 
+    # If status is resolved, remove from the main DF.
     if str(status).lower() in {"done", "closed", "resolved"}:
         st.session_state.rma_df = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)].copy()
         append_ops_log(f"RMA {rma_id} moved out of open table after status '{status}'.")
+    else:
+        # Re-process the single RMA to get it in the correct DataFrame format
+        updated_data = {
+            "rma_id": rma_id,
+            "store_url": safe_get(latest_detail, "rmaSummary.storeUrl") or latest_detail.get("storeUrl"),
+            "status": status,
+            "created_at": safe_parse_date_iso(latest_detail.get("createdAt")),
+            "json_data": latest_detail,
+            "courier_status": get_shipment_status(latest_detail),
+        }
+        updated_row_df = pd.DataFrame([latest_detail]) # Create a single-row DF
+        df_without_rma = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)]
+        st.session_state.rma_df = pd.concat([df_without_rma, updated_row_df], ignore_index=True)
+        append_ops_log(f"RMA {rma_id} was updated in the table.")
     
     st.session_state.last_rma_update_time = datetime.now(timezone.utc)
     return True
@@ -2494,7 +2344,7 @@ def main():
     st.markdown("### 📅 Requested Timeline")
 
     # Filter for active statuses (Total Open RMAs)
-    if not df_enriched.empty and "requested_date" in df_enriched.columns and "status" in df_enriched.columns:
+    if not df_enriched.empty and "requested_date" in df_enriched.columns and "status" in df_enriched.columns: # type: ignore
         timeline_df = df_enriched[df_enriched["status"].isin(ACTIVE_STATUSES)].copy()
         timeline_df["_req_date_parsed"] = pd.to_datetime(timeline_df["requested_date"], errors="coerce")
         timeline_df = timeline_df.dropna(subset=["_req_date_parsed"])
@@ -3045,7 +2895,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
                 else:
                     st.warning("No selected RMAs were updated.")
 
-            if len(valid_indices) == 1 and not st.session_state.pop("suppress_row_dialog", False):
+            if len(valid_indices) == 1 and not st.session_state.pop("suppress_row_dialog", False): # type: ignore
                 show_rma_actions_dialog(display_df.iloc[valid_indices[0]])
 
     try: # type: ignore
