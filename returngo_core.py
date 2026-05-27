@@ -394,6 +394,76 @@ def get_pn_session() -> requests.Session:
 # RETURNGO API CLIENT
 # ─────────────────────────────────────────────
 
+def fetch_returngo_rmas(
+    api_key: str,
+    store_url: str,
+    perf_file: Path,
+    status: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    updated_since: Optional[str] = None,
+    max_pages: int = 99999,
+    pagesize: int = 100,
+) -> List[dict]:
+    """
+    Fetches RMA pages from ReturnGO API using the correct endpoint structure.
+    """
+    all_rmas = []
+    session = get_requests_session()
+    page = 1
+    cursor = None
+
+    while page <= max_pages:
+        returngo_limiter.wait_if_needed()
+        
+        params = {"pagesize": str(pagesize)}
+        if cursor:
+            params["cursor"] = cursor
+        if status:
+            params["status"] = status
+        
+        created_at_filters = []
+        if start_date:
+            created_at_filters.append(f"gte:{start_date}")
+        if end_date:
+            created_at_filters.append(f"lte:{end_date}")
+        if created_at_filters:
+            params["rma_created_at"] = ",".join(created_at_filters)
+
+        if updated_since:
+            params["rma_updated_at"] = f"gte:{updated_since}"
+
+        try:
+            start_time = time.time()
+            resp = session.get(
+                "https://api.returngo.ai/rmas",
+                headers={"x-api-key": api_key, "x-shop-name": store_url, "Content-Type": "application/json"},
+                params=params,
+                timeout=60,
+            )
+            update_perf_metric(perf_file, time.time() - start_time)
+            update_rate_limit_info(resp.headers)
+
+            if resp.status_code == 429:
+                logger.warning(f"Rate limit hit on page {page}. Sleeping 60s.")
+                RATE_LIMIT_HIT.set()
+                time.sleep(60)
+                RATE_LIMIT_HIT.clear()
+                continue
+
+            resp.raise_for_status()
+            data = resp.json()
+            rmas = data.get("rmas", [])
+            if not rmas: break
+            all_rmas.extend(rmas)
+            cursor = data.get("next_cursor")
+            if not cursor: break
+            page += 1
+        except Exception as e:
+            logger.error(f"Error fetching page {page} for {store_url}: {e}", exc_info=True)
+            break
+    return all_rmas
+
 def get_rma_by_id(
     session: requests.Session,
     headers: dict,
