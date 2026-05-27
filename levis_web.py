@@ -2877,8 +2877,9 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
                 show_rma_actions_dialog(display_df.iloc[valid_indices[0]])
 
     try:
+        remaining = RATE_LIMIT_INFO.get("remaining")
         limit = RATE_LIMIT_INFO.get("limit")
-        if isinstance(remaining, (int, str)) and isinstance(limit, (int, str)):
+        if isinstance(remaining, (int, str)) and isinstance(limit, (int, str)): # type: ignore
             remain_int = int(remaining)
             limit_int = int(limit)
             if remain_int < limit_int * 0.2:
