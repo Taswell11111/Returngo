@@ -2553,7 +2553,10 @@ def main():
                 hide_index=True,
                 use_container_width=True,
                 column_config={
- "RMA ID": st.column_config.LinkColumn("RMA ID", display_text=r".*")
+                    "RMA ID": st.column_config.LinkColumn(
+                        "RMA ID", 
+                        url="https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid=%s"
+                    )
                 }
             )
     else:
@@ -2595,21 +2598,29 @@ def main():
         resolution_counts.columns = ['Resolution Type', 'Count']
 
         if not resolution_counts.empty:
-            chart = alt.Chart(resolution_counts).mark_bar(color="#57a6ff").encode(
+            num_resolutions = len(resolution_counts)
+            chart_height = max(200, num_resolutions * 28)
+
+            chart = alt.Chart(resolution_counts).mark_bar().encode(
                 x=alt.X('Count:Q', title='Number of RMAs'),
                 y=alt.Y('Resolution Type:N', title='Resolution Type', sort='-x'), # Sort descending
+                color=alt.Color('Resolution Type:N', legend=None, scale=alt.Scale(scheme='tableau20')),
                 tooltip=[
                     alt.Tooltip('Resolution Type:N', title='Resolution'),
                     alt.Tooltip('Count:Q', title='Count')
                 ]
             ).properties(
-                title="Breakdown of RMA Resolution Types"
+                title="Breakdown of RMA Resolution Types",
+                height=chart_height
             ).interactive()
             st.altair_chart(chart, use_container_width=True)
         else:
             st.info("No resolution data available to display.")
 
-        # Search bar and View All button
+    # Highlighting logic table
+    st.markdown("##### Row Highlighting Logic")
+    render_highlighting_logic_table(df_for_styling)
+
     st.markdown("---")
     st.markdown("<div style='font-size: 0.8rem; color: var(--dim-text); margin-bottom: 5px;'>Search by RMA, Order, Tracking, Client ID, or Customer. Paste a comma/newline separated list for multi-search.</div>", unsafe_allow_html=True)
     sc1, sc3 = st.columns([8, 2], vertical_alignment="center")
@@ -2625,7 +2636,7 @@ def main():
         st.button("📋 Clear All Filters", on_click=clear_all_filters, width='stretch', type="secondary", disabled=is_busy)
 
     # Additional filters expander
-    with st.expander("Additional filters", expanded=False):
+    with st.expander("Additional filters", expanded=True):
         c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 2, 2], vertical_alignment="center")
         
         with c1:
@@ -2886,52 +2897,6 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     st.markdown("</div>", unsafe_allow_html=True)
 
     # Prepare TSV for copy with robust string conversion to avoid TypeErrors
-    tsv_rows = [display_cols] + table_df.values.tolist()
-    tsv_text = "\n".join(["\t".join([str(val) if pd.notna(val) else "-" for val in row]) for row in tsv_rows])
-    
-    action_col1, action_col2 = st.columns([1, 1])
-    with action_col1:
-        if st.button("Data table log", key="btn_data_table_log", width='stretch', type="secondary", disabled=st.session_state.get("is_busy", False)):
-            st.session_state["suppress_row_dialog"] = True
-            show_data_table_log()
-    
-    with action_col2:
-        if st.button("📋 Copy all", key="btn_copy_all", width='stretch', type="secondary", disabled=st.session_state.get("is_busy", False)):
-            st.session_state["copy_all_payload"] = tsv_text
-            st.session_state["suppress_row_dialog"] = True
-
-    if st.session_state.get("copy_all_payload"):
-        copy_payload = st.session_state.pop("copy_all_payload")
-        json_payload = json.dumps(copy_payload)
-        components.html(
-            f"""
-            <script>
-              (async () => {{
-                const payload = JSON.parse({json_payload});
-                try {{
-                  await navigator.clipboard.writeText(payload);
-                }} catch (err) {{
-                  console.warn("navigator.clipboard.writeText failed, using fallback.", err);
-                  const textArea = document.createElement('textarea');
-                  textArea.value = payload;
-                  textArea.style.position = 'fixed';
-                  textArea.style.opacity = '0';
-                  document.body.appendChild(textArea);
-                  textArea.focus();
-                  textArea.select();
-                  try {{
-                    document.execCommand('copy');
-                  }} catch (copyErr) {{
-                    console.error("Fallback clipboard copy failed.", copyErr);
-                  }}
-                  document.body.removeChild(textArea);
-                }}
-              }})();
-            </script>
-            """,
-            height=0,
-        )
-        append_ops_log("📋 Copied table to clipboard.")
 
     def dataframe_styler(df: pd.DataFrame):
         """Applies conditional styling to the dataframe."""
@@ -2979,8 +2944,11 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         
     styled_table = df_for_styling.style.apply(dataframe_styler, axis=None)
 
-    # Highlighting logic table
-    st.markdown("##### Row Highlighting Logic")
+def render_highlighting_logic_table(df_for_styling: pd.DataFrame):
+    """Renders the table explaining the row highlighting logic."""
+    if df_for_styling.empty:
+        return
+
     highlight_data = {
         "Color": ["🟠 Light Orange", "🟢 Green", "🔵 Neon Blue", "🟡 Yellow", "🔴 Red", "🟠 Orange (Cell)"],
         "Condition": [
@@ -3001,7 +2969,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         ]
     }
     highlight_df = pd.DataFrame(highlight_data)
-    st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=True)
+    st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=False)
 
 
     # The dataframe passed to st.dataframe should have the columns we want to show

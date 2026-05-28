@@ -1494,40 +1494,52 @@ def render_interactive_timeline(df: pd.DataFrame):
     
     event_types = {"Requested": tab_req, "Approved": tab_app, "Delivered": tab_del, "Resolved": tab_res}
 
-    # This block checks for a new selection from any chart and stores it in session state.
-    # It runs BEFORE the dialog is potentially rendered.
     for event_type, tab in event_types.items():
         with tab:
             chart_df = events_df[events_df['Event Type'] == event_type]
             if chart_df.empty:
                 st.info(f"No '{event_type}' events to display.")
                 continue
-
+            
+            # Add total count metric
+            total_count = chart_df.shape[0]
+            st.metric(label=f"Total {event_type} Events", value=total_count)
+            
             chart_data = chart_df.groupby('Date').size().reset_index(name='Count')
             selection = alt.selection_point(fields=['Date'], on='click', empty=True, name=f"select_{event_type}")
 
-            chart = alt.Chart(chart_data).mark_line(point=True).encode(
+            # New styling with glow effect
+            line = alt.Chart(chart_data).mark_line(color="#FFFFFF", strokeWidth=2).encode(
                 x=alt.X('Date:T', title='Date'),
                 y=alt.Y('Count:Q', title='Number of Events'),
+            )
+
+            glow = alt.Chart(chart_data).mark_point(color="#FFFFFF", size=260, opacity=0.2).encode(
+                x='Date:T',
+                y='Count:Q',
+            )
+
+            points = alt.Chart(chart_data).mark_point(size=85, filled=True).encode(
+                x='Date:T',
+                y='Count:Q',
                 tooltip=['Date:T', 'Count:Q'],
-                color=alt.condition(selection, alt.value('orange'), alt.value('steelblue'))
-            ).add_params(selection).properties(title=f'Volume of {event_type} Events').interactive()
+                color=alt.condition(selection, alt.value('orange'), alt.value('#FFFFFF'))
+            ).add_params(selection)
+            
+            chart = (line + glow + points).properties(title=f'Volume of {event_type} Events').interactive()
 
             chart_key = f"timeline_chart_{event_type}"
             st.altair_chart(chart, use_container_width=True, on_select='rerun', key=chart_key)
 
-            # If a selection was made on this chart, capture it and trigger a rerun to show the dialog.
             if st.session_state.get(chart_key) and st.session_state[chart_key].get(f"select_{event_type}"):
                 selected_data = st.session_state[chart_key][f"select_{event_type}"]
                 if selected_data:
                     selected_timestamp_ms = selected_data[0]['Date']
                     selected_date = pd.to_datetime(selected_timestamp_ms, unit='ms').date()
                     st.session_state.timeline_dialog_data = {'event_type': event_type, 'date': selected_date}
-                    # Clear the selection from the chart's state to prevent an infinite loop
                     st.session_state[chart_key] = {}
                     st.rerun()
 
-    # 3. Show dialog if its data exists in session state
     if st.session_state.get("timeline_dialog_data"):
         dialog_data = st.session_state.timeline_dialog_data
         event_type = dialog_data['event_type']
@@ -1535,7 +1547,7 @@ def render_interactive_timeline(df: pd.DataFrame):
         rma_ids_for_date = events_df[(events_df['Event Type'] == event_type) & (events_df['Date'] == selected_date)]['rma_id'].unique()
         details_df = df[df['rma_id'].isin(rma_ids_for_date)].copy()
 
-        with st.expander(f"{event_type} RMAs for {selected_date.strftime('%Y-%m-%d')}", expanded=True):
+        with st.dialog(f"Details for {selected_date.strftime('%b %d, %Y')}"):
             st.markdown(f"#### Details for {len(details_df)} RMA(s) on {selected_date.strftime('%b %d, %Y')}")
 
             # --- Summary Section ---
@@ -1561,7 +1573,7 @@ def render_interactive_timeline(df: pd.DataFrame):
             st.markdown("---")
             st.markdown("#### RMA List")
             st.dataframe(details_df[['rma_id', 'order_name', 'customer_name', 'status', 'tracking_status', 'resolution_type']], hide_index=True, use_container_width=True)
-
+            
             if st.button("Close"):
                 st.session_state.timeline_dialog_data = None
                 st.rerun()
@@ -2589,7 +2601,10 @@ def main():
                 hide_index=True,
                 use_container_width=True,
                 column_config={
- "RMA ID": st.column_config.LinkColumn("RMA ID", display_text=r".*")
+                    "RMA ID": st.column_config.LinkColumn(
+                        "RMA ID", 
+                        url="https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid=%s"
+                    )
                 }
             )
     else:
@@ -2631,21 +2646,29 @@ def main():
         resolution_counts.columns = ['Resolution Type', 'Count']
 
         if not resolution_counts.empty:
-            chart = alt.Chart(resolution_counts).mark_bar(color="#57a6ff").encode(
+            num_resolutions = len(resolution_counts)
+            chart_height = max(200, num_resolutions * 28)
+
+            chart = alt.Chart(resolution_counts).mark_bar().encode(
                 x=alt.X('Count:Q', title='Number of RMAs'),
                 y=alt.Y('Resolution Type:N', title='Resolution Type', sort='-x'), # Sort descending
+                color=alt.Color('Resolution Type:N', legend=None, scale=alt.Scale(scheme='tableau20')),
                 tooltip=[
                     alt.Tooltip('Resolution Type:N', title='Resolution'),
                     alt.Tooltip('Count:Q', title='Count')
                 ]
             ).properties(
-                title="Breakdown of RMA Resolution Types"
+                title="Breakdown of RMA Resolution Types",
+                height=chart_height
             ).interactive()
             st.altair_chart(chart, use_container_width=True)
         else:
             st.info("No resolution data available to display.")
 
-        # Search bar and View All button
+    # Highlighting logic table
+    st.markdown("##### Row Highlighting Logic")
+    render_highlighting_logic_table(df_for_styling)
+
     st.markdown("---")
     st.markdown("<div style='font-size: 0.8rem; color: var(--dim-text); margin-bottom: 5px;'>Search by RMA, Order, Tracking, Client ID, or Customer. Paste a comma/newline separated list for multi-search.</div>", unsafe_allow_html=True)
     sc1, sc3 = st.columns([8, 2], vertical_alignment="center")
@@ -2661,7 +2684,7 @@ def main():
         st.button("📋 Clear All Filters", on_click=clear_all_filters, width='stretch', type="secondary", disabled=is_busy)
 
     # Additional filters expander
-    with st.expander("Additional filters", expanded=False):
+    with st.expander("Additional filters", expanded=True):
         c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 2, 2], vertical_alignment="center")
         
         with c1:
@@ -2922,52 +2945,6 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     st.markdown("</div>", unsafe_allow_html=True)
 
     # Prepare TSV for copy with robust string conversion to avoid TypeErrors
-    tsv_rows = [display_cols] + table_df.values.tolist()
-    tsv_text = "\n".join(["\t".join([str(val) if pd.notna(val) else "-" for val in row]) for row in tsv_rows])
-    
-    action_col1, action_col2 = st.columns([1, 1])
-    with action_col1:
-        if st.button("Data table log", key="btn_data_table_log", width='stretch', type="secondary", disabled=st.session_state.get("is_busy", False)):
-            st.session_state["suppress_row_dialog"] = True
-            show_data_table_log()
-    
-    with action_col2:
-        if st.button("📋 Copy all", key="btn_copy_all", width='stretch', type="secondary", disabled=st.session_state.get("is_busy", False)):
-            st.session_state["copy_all_payload"] = tsv_text
-            st.session_state["suppress_row_dialog"] = True
-
-    if st.session_state.get("copy_all_payload"):
-        copy_payload = st.session_state.pop("copy_all_payload")
-        json_payload = json.dumps(copy_payload)
-        components.html(
-            f"""
-            <script>
-              (async () => {{
-                const payload = JSON.parse({json_payload});
-                try {{
-                  await navigator.clipboard.writeText(payload);
-                }} catch (err) {{
-                  console.warn("navigator.clipboard.writeText failed, using fallback.", err);
-                  const textArea = document.createElement('textarea');
-                  textArea.value = payload;
-                  textArea.style.position = 'fixed';
-                  textArea.style.opacity = '0';
-                  document.body.appendChild(textArea);
-                  textArea.focus();
-                  textArea.select();
-                  try {{
-                    document.execCommand('copy');
-                  }} catch (copyErr) {{
-                    console.error("Fallback clipboard copy failed.", copyErr);
-                  }}
-                  document.body.removeChild(textArea);
-                }}
-              }})();
-            </script>
-            """,
-            height=0,
-        )
-        append_ops_log("📋 Copied table to clipboard.")
 
     def dataframe_styler(df: pd.DataFrame):
         """Applies conditional styling to the dataframe."""
@@ -3015,8 +2992,11 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         
     styled_table = df_for_styling.style.apply(dataframe_styler, axis=None)
 
-    # Highlighting logic table
-    st.markdown("##### Row Highlighting Logic")
+def render_highlighting_logic_table(df_for_styling: pd.DataFrame):
+    """Renders the table explaining the row highlighting logic."""
+    if df_for_styling.empty:
+        return
+
     highlight_data = {
         "Color": ["🟠 Light Orange", "🟢 Green", "🔵 Neon Blue", "🟡 Yellow", "🔴 Red", "🟠 Orange (Cell)"],
         "Condition": [
@@ -3037,7 +3017,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         ]
     }
     highlight_df = pd.DataFrame(highlight_data)
-    st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=True)
+    st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=False)
 
 
     # The dataframe passed to st.dataframe should have the columns we want to show
