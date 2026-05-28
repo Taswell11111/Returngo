@@ -1890,35 +1890,35 @@ def inject_custom_css():
             font-weight: 600;
         }}
         [data-testid="stSidebarCollapseButton"],
-        [data-testid="stExpandSidebarButton"] {
-            position: fixed !important; /* position */
-            top: 0.9rem !important; /* position */
-            left: 0.65rem !important; /* position */
+        [data-testid="stExpandSidebarButton"] {{
+            position: fixed !important;
+            top: 0.9rem !important;
+            left: 0.65rem !important;
             z-index: 10003 !important;
             pointer-events: auto !important;
             opacity: 1 !important;
-        }
+        }}
 
         [data-testid="stSidebarCollapseButton"] button,
-        [data-testid="stExpandSidebarButton"] {
+        [data-testid="stExpandSidebarButton"] {{
             color: #ffffff !important;
-        }
+        }}
 
         [data-testid="stSidebarCollapseButton"] button:hover,
-        [data-testid="stExpandSidebarButton"]:hover {
+        [data-testid="stExpandSidebarButton"]:hover {{
             background: var(--bg3) !important;
             border-color: #ffffff !important;
-        }
+        }}
 
         [data-testid="stSidebarCollapseButton"] button:focus-visible,
-        [data-testid="stExpandSidebarButton"]:focus-visible {
+        [data-testid="stExpandSidebarButton"]:focus-visible {{
             outline: 2px solid #ffffff !important;
             outline-offset: 2px !important;
-        }
+        }}
 
-        [data-testid="stExpandSidebarButton"] {
+        [data-testid="stExpandSidebarButton"] {{
             color: #ffffff !important;
-        }
+        }}
         </style>
         """,
         unsafe_allow_html=True
