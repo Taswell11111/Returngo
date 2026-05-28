@@ -1560,9 +1560,7 @@ def render_interactive_timeline(df: pd.DataFrame):
         rma_ids_for_date = events_df[(events_df['Event Type'] == event_type) & (events_df['Date'] == selected_date)]['rma_id'].unique()
         details_df = df[df['rma_id'].isin(rma_ids_for_date)].copy()
 
-        with st.dialog(f"{event_type} RMAs for {selected_date.strftime('%Y-%m-%d')}"):
-            st.markdown(f"#### Details for {len(details_df)} RMA(s)")
-            st.dataframe(details_df[['rma_id', 'order_name', 'customer_name', 'status', 'tracking_status', 'resolution_type']], hide_index=True, use_container_width=True)
+        show_timeline_details_dialog(details_df, event_type, selected_date)
 
 # ─────────────────────────────────────────────
 # ⑪ STREAMLIT UI - DIALOGS
@@ -2633,7 +2631,6 @@ def main():
             num_resolutions = len(resolution_counts)
             chart_height = max(200, num_resolutions * 28)
 
-            chart = alt.Chart(resolution_counts).mark_bar().encode(
             chart = alt.Chart(resolution_counts).mark_bar(color="#57a6ff").encode(
                 x=alt.X('Count:Q', title='Number of RMAs'),
                 y=alt.Y('Resolution Type:N', title='Resolution Type', sort='-x'), # Sort descending
@@ -2645,15 +2642,10 @@ def main():
             ).properties(
                 title="Breakdown of RMA Resolution Types",
                 height=chart_height
-                title="Breakdown of RMA Resolution Types"
             ).interactive()
             st.altair_chart(chart, use_container_width=True)
         else:
             st.info("No resolution data available to display.")
-
-    # Highlighting logic table
-    st.markdown("##### Row Highlighting Logic")
-    render_highlighting_logic_table(df_for_styling)
 
     st.markdown("---")
     st.markdown("<div style='font-size: 0.8rem; color: var(--dim-text); margin-bottom: 5px;'>Search by RMA, Order, Tracking, Client ID, or Customer. Paste a comma/newline separated list for multi-search.</div>", unsafe_allow_html=True)
@@ -2670,7 +2662,6 @@ def main():
         st.button("📋 Clear All Filters", on_click=clear_all_filters, width='stretch', type="secondary", disabled=is_busy)
 
     # Additional filters expander
-    with st.expander("Additional filters", expanded=True):
     with st.expander("Additional filters", expanded=False):
         c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 2, 2], vertical_alignment="center")
         
@@ -2792,6 +2783,33 @@ def main():
         render_data_table(display_df, display_cols)
     else:
         st.warning("No RMAs match the current filter.")
+
+def render_highlighting_logic_table(df_for_styling: pd.DataFrame):
+    """Renders the table explaining the row highlighting logic."""
+    if df_for_styling.empty:
+        return
+
+    highlight_data = {
+        "Color": ["🟠 Light Orange", "🟢 Green", "🔵 Neon Blue", "🟡 Yellow", "🔴 Red", "🟠 Orange (Cell)"],
+        "Condition": [
+            "`RMA Status` is `Pending`",
+            "`Resolution` is `RefundToStoreCredit`, `Actioned` is `Yes`, and `Days since credited` < 30",
+            "`Resolution` is `RefundToStoreCredit`, `Actioned` is `Yes`, and `Days since credited` >= 30",
+            "Failure type is `NO_RESOLUTION`",
+            "Failure is `COURIER_CANCELLED` or `MISSING_TRACKING`",
+            "'OPT' tracking number found in `Last RMA Update` comment"
+        ],
+        "Count": [
+            len(df_for_styling[df_for_styling['RMA Status'].astype(str).str.lower() == 'pending']),
+            len(df_for_styling[(df_for_styling['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & (df_for_styling['Resolution actioned'] == 'Yes') & (df_for_styling['Days since credit'] < 30)]),
+            len(df_for_styling[(df_for_styling['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & (df_for_styling['Resolution actioned'] == 'Yes') & (df_for_styling['Days since credit'] >= 30)]),
+            len(df_for_styling[df_for_styling['failures'].str.contains("NO_RESOLUTION", na=False)]),
+            len(df_for_styling[df_for_styling['failures'].str.contains("COURIER_CANCELLED|MISSING_TRACKING", na=False) | (df_for_styling['Tracking Status'] == 'No tracking number')]),
+            len(df_for_styling[df_for_styling['Last RMA Update'].str.contains("OPT", na=False)])
+        ]
+    }
+    highlight_df = pd.DataFrame(highlight_data)
+    st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=False)
 
 
 def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
@@ -2978,35 +2996,9 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         df_for_styling = df_for_styling.drop(columns=['json_data'])
         
     styled_table = df_for_styling.style.apply(dataframe_styler, axis=None)
-
-def render_highlighting_logic_table(df_for_styling: pd.DataFrame):
-    """Renders the table explaining the row highlighting logic."""
-    if df_for_styling.empty:
-        return
-
-    highlight_data = {
-        "Color": ["🟠 Light Orange", "🟢 Green", "🔵 Neon Blue", "🟡 Yellow", "🔴 Red", "🟠 Orange (Cell)"],
-        "Condition": [
-            "`RMA Status` is `Pending`",
-            "`Resolution` is `RefundToStoreCredit`, `Actioned` is `Yes`, and `Days since credited` < 30",
-            "`Resolution` is `RefundToStoreCredit`, `Actioned` is `Yes`, and `Days since credited` >= 30",
-            "Failure type is `NO_RESOLUTION`",
-            "Failure is `COURIER_CANCELLED` or `MISSING_TRACKING`",
-            "'OPT' tracking number found in `Last RMA Update` comment"
-        ],
-        "Count": [
-            len(df_for_styling[df_for_styling['RMA Status'].astype(str).str.lower() == 'pending']),
-            len(df_for_styling[(df_for_styling['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & (df_for_styling['Resolution actioned'] == 'Yes') & (df_for_styling['Days since credit'] < 30)]),
-            len(df_for_styling[(df_for_styling['resolutionType'].str.contains("RefundToStoreCredit", na=False)) & (df_for_styling['Resolution actioned'] == 'Yes') & (df_for_styling['Days since credit'] >= 30)]),
-            len(df_for_styling[df_for_styling['failures'].str.contains("NO_RESOLUTION", na=False)]),
-            len(df_for_styling[df_for_styling['failures'].str.contains("COURIER_CANCELLED|MISSING_TRACKING", na=False) | (df_for_styling['Tracking Status'] == 'No tracking number')]),
-            len(df_for_styling[df_for_styling['Last RMA Update'].str.contains("OPT", na=False)])
-        ]
-    }
-    highlight_df = pd.DataFrame(highlight_data)
-    st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=False)
-
-
+    
+    st.markdown("##### Row Highlighting Logic")
+    render_highlighting_logic_table(df_for_styling)
     # The dataframe passed to st.dataframe should have the columns we want to show
     # This also fixes the ArrowInvalid error by removing the complex 'json_data' column
     sel_event = st.dataframe(
