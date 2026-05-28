@@ -1457,6 +1457,38 @@ def show_ops_log():
         unsafe_allow_html=True
     )
 
+@st.dialog("RMA Details")
+def show_timeline_details_dialog(details_df, event_type, selected_date):
+    st.markdown(f"#### Details for {len(details_df)} RMA(s) on {selected_date.strftime('%b %d, %Y')}")
+
+    # --- Summary Section ---
+    st.markdown("##### Summary")
+    
+    status_counts = details_df['status'].value_counts()
+    # Explode comma-separated strings into separate rows for accurate counting
+    resolution_counts = details_df['resolution_type'].str.split(', ').explode().str.strip().value_counts()
+    resolution_counts = resolution_counts[resolution_counts.index != '-'] # Exclude non-resolutions
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.write("**Status Breakdown**")
+        st.dataframe(status_counts, use_container_width=True)
+    
+    with col2:
+        st.write("**Resolution Breakdown**")
+        if not resolution_counts.empty:
+            st.dataframe(resolution_counts, use_container_width=True)
+        else:
+            st.info("No specific resolutions.")
+    
+    st.markdown("---")
+    st.markdown("#### RMA List")
+    st.dataframe(details_df[['rma_id', 'order_name', 'customer_name', 'status', 'tracking_status', 'resolution_type']], hide_index=True, use_container_width=True)
+
+    if st.button("Close"):
+        st.session_state.timeline_dialog_data = None
+        st.rerun()
+
 def render_interactive_timeline(df: pd.DataFrame):
     """Renders the tabbed, interactive RMA Status Timeline chart."""
     st.markdown("### 📅 RMA Status Timeline")
@@ -2182,7 +2214,6 @@ def render_metric_card(
             key=checkbox_key,
             on_change=on_metric_filter_checkbox_change,
             args=(filter_name, label, checkbox_key),
-            args=(filter_name, label),
         )
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -2543,10 +2574,11 @@ def main():
         activity_df = pd.DataFrame(all_events)
         activity_df = activity_df.sort_values(by="timestamp", ascending=False)
         activity_df["Timestamp"] = activity_df["timestamp"].apply(lambda dt: format_date(dt, "%Y-%m-%d %H:%M"))
+        activity_df["RMA ID"] = activity_df["RMA ID"].apply(lambda x: f"https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid={x}" if x else "-")
         return activity_df[["Timestamp", "RMA ID", "Order", "Event", "Source"]]
 
     activity_df = create_activity_log_df(df_enriched)
-    
+
     if not activity_df.empty:
         with st.container(height=350): # Makes the container scrollable for more than ~10 entries
             st.dataframe(
@@ -2555,9 +2587,8 @@ def main():
                 use_container_width=True,
                 column_config={
                     "RMA ID": st.column_config.LinkColumn(
-                        "RMA ID", 
-                        url="https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid=%s"
-                    )
+                        "RMA ID", display_text=r"rmaid=([^&]*)"
+                    ) 
                 }
             )
     else:
