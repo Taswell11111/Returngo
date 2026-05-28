@@ -2,6 +2,7 @@
 Levi's — ReturnGO Ops Dashboard
 ================================
 
+
 Architecture:
   BASE  → ReturnGO API (RMAs, tracking, comments, resolution) via returngo_core
   ADD-ON → Parcelninja (inbound cross-ref for clientId + courier tracking scrape) via returngo_core
@@ -21,6 +22,7 @@ import re
 import logging
 import html as html_lib
 import base64
+import random
 import warnings
 from pathlib import Path, PurePath
 from datetime import datetime, timedelta, timezone, date
@@ -188,6 +190,22 @@ def _build_parcelninja_auth_header() -> str:
     encoded_auth_str = base64.b64encode(auth_str.encode("utf-8")).decode("utf-8")
     return f"Basic {encoded_auth_str}"
 
+def _parse_timeline_event_date(status_string: str) -> Optional[datetime]:
+    """Parses a datetime from a courier status string like 'Day, DD Mon HH:MM | Status'."""
+    if not isinstance(status_string, str) or '|' not in status_string:
+        return None
+    
+    date_part = status_string.split('|')[0].strip()
+    # The year is missing from the string, so we add the current year.
+    # This is a reasonable assumption for an operational dashboard viewing recent events.
+    date_string_with_year = f"{date_part} {datetime.now().year}"
+    
+    try:
+        # Format: 'Tue, 14 May 13:30 2024' -> '%a, %d %b %H:%M %Y'
+        return datetime.strptime(date_string_with_year, '%a, %d %b %H:%M %Y')
+    except ValueError:
+        logger.warning(f"Could not parse date from courier status: {status_string}")
+        return None
 # ─────────────────────────────────────────────
 # ⑤.A ENHANCED FEATURE FUNCTIONS
 # ─────────────────────────────────────────────
@@ -611,6 +629,43 @@ def fetch_inbound_events(
     headers = {"Authorization": _build_parcelninja_auth_header()}
     return _fetch_pn_inbound_events(_session or get_pn_session(), headers, inbound_id_int)
 
+def process_rma_for_df(rma_summary: dict) -> Optional[dict]:
+    """
+    Processes a single RMA summary, fetches full details, and scrapes courier status.
+    """
+    api_key = MY_API_KEY
+    if not api_key:
+        logger.error("process_rma_for_df: API key is not available.")
+        return None
+
+    rma_id = rma_summary.get("rmaId")
+    if not rma_id:
+        return None
+
+    # 1. Fetch full RMA details
+    rma_detail = get_rma_by_id(api_key, STORE_URL, rma_id)
+    if not rma_detail:
+        rma_detail = rma_summary # Fallback to summary if detail fetch fails
+
+    status = safe_get(rma_detail, "rmaSummary.status") or rma_detail.get("status", "")
+    
+    # 2. Scrape courier status in parallel for relevant RMAs
+    courier_status = None
+    if status.lower() in ["approved", "received"]:
+        tracking_number = safe_get(rma_detail, "shipments.0.trackingNumber")
+        if tracking_number:
+            courier_status = scrape_parcel_ninja_status(tracking_number)
+
+    # Structure the data for the DataFrame
+    return {
+        "rma_id": rma_id,
+        "store_url": safe_get(rma_detail, "rmaSummary.storeUrl") or rma_detail.get("storeUrl"),
+        "status": status,
+        "created_at": safe_parse_date_iso(rma_detail.get("createdAt")),
+        "json_data": rma_detail,
+        "courier_status": courier_status,
+    }
+
 @st.cache_data(ttl=43200, show_spinner=False)
 def fetch_and_cache_data() -> pd.DataFrame:
     """
@@ -647,46 +702,15 @@ def fetch_and_cache_data() -> pd.DataFrame:
 
     logger.info(f"Total RMAs fetched from lists: {len(all_rmas_list)}")
     
-    def process_rma(rma_summary: dict) -> Optional[dict]:
-        """
-        Processes a single RMA summary, fetches full details, and scrapes courier status.
-        """
-        rma_id = rma_summary.get("rmaId")
-        if not rma_id:
-            return None
-
-        # 1. Fetch full RMA details
-        rma_detail = get_rma_by_id(api_key, STORE_URL, rma_id)
-        if not rma_detail:
-            rma_detail = rma_summary # Fallback to summary if detail fetch fails
-
-        status = safe_get(rma_detail, "rmaSummary.status") or rma_detail.get("status", "")
-        
-        # 2. Scrape courier status in parallel for relevant RMAs
-        courier_status = None
-        if status.lower() in ["approved", "received"]:
-            tracking_number = safe_get(rma_detail, "shipments.0.trackingNumber")
-            if tracking_number:
-                courier_status = scrape_parcel_ninja_status(tracking_number)
-
-        # Structure the data for the DataFrame
-        return {
-            "rma_id": rma_id,
-            "store_url": safe_get(rma_detail, "rmaSummary.storeUrl") or rma_detail.get("storeUrl"),
-            "status": status,
-            "created_at": safe_parse_date_iso(rma_detail.get("createdAt")),
-            "json_data": rma_detail,
-            "courier_status": courier_status,
-        }
-
     # 2. Concurrently process all RMAs
     processed_results = []
+    max_workers = st.session_state.get("max_workers_config", MAX_WORKERS)
     total_rmas = len(all_rmas_list)
     details_text = f"Processing {total_rmas} RMA details..."
     update_sync_status("Fetching ReturnGO data", details_text, is_busy=True)
     progress_bar.progress(0.5, text=details_text)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        future_to_rma = {executor.submit(process_rma, rma): rma for rma in all_rmas_list}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_rma = {executor.submit(process_rma_for_df, rma): rma for rma in all_rmas_list}
         for i, future in enumerate(concurrent.futures.as_completed(future_to_rma)):
             result = future.result()
             if result:
@@ -719,6 +743,72 @@ def fetch_and_cache_data() -> pd.DataFrame:
     
     return df
 
+def perform_incremental_sync():
+    """Fetches only RMAs updated since the last sync and merges them into the main DataFrame."""
+    last_sync = st.session_state.get("last_sync_time")
+    if not last_sync:
+        append_ops_log("Cannot perform incremental sync: no last sync time recorded. Please do a full refresh.")
+        st.toast("Cannot perform incremental sync. Please do a full refresh first.", icon="⚠️")
+        return
+
+    existing_df = st.session_state.get("rma_df")
+    if existing_df is None:
+        append_ops_log("Cannot perform incremental sync: no data loaded. Please do a full refresh.")
+        st.toast("No data loaded to sync against. Please do a full refresh first.", icon="⚠️")
+        return
+
+    sync_start_time = time.time()
+    # Overlap to avoid missing records at the boundary due to clock drift
+    sync_since_dt = last_sync - timedelta(minutes=SYNC_OVERLAP_MINUTES)
+    
+    append_ops_log(f"Starting incremental sync for updates since {sync_since_dt.strftime('%Y-%m-%d %H:%M:%S')}...")
+    
+    with st.spinner(f"Fetching updates since {last_sync.strftime('%H:%M:%S')}..."):
+        # 1. Fetch updated RMA summaries
+        updated_rmas_list = []
+        for status_val in ACTIVE_RG_STATUSES:
+            batch = fetch_returngo_rmas(
+                api_key=str(MY_API_KEY),
+                store_url=STORE_URL,
+                status=status_val,
+                updated_since=sync_since_dt.isoformat()
+            )
+            updated_rmas_list.extend(batch)
+
+        if not updated_rmas_list:
+            append_ops_log("No new updates found.")
+            st.session_state.last_sync_time = datetime.now(timezone.utc) # Update time to show we checked
+            return
+
+        # 2. Process updated RMAs to get full details
+        updated_results = []
+        max_workers = st.session_state.get("max_workers_config", MAX_WORKERS)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_rma = {executor.submit(process_rma_for_df, rma): rma for rma in updated_rmas_list}
+            for future in concurrent.futures.as_completed(future_to_rma):
+                result = future.result()
+                if result:
+                    updated_results.append(result)
+
+        if not updated_results:
+            append_ops_log("Finished incremental sync. No data changed after detail fetch.")
+            st.session_state.last_sync_time = datetime.now(timezone.utc)
+            return
+
+        # 3. Merge with existing dataframe
+        update_df = pd.DataFrame(updated_results)
+        updated_rma_ids = update_df["rma_id"].tolist()
+        df_without_updates = existing_df[~existing_df["rma_id"].isin(updated_rma_ids)]
+        merged_df = pd.concat([df_without_updates, update_df], ignore_index=True)
+
+        # 4. Update session state
+        st.session_state.rma_df = merged_df
+        st.session_state.last_sync_time = datetime.now(timezone.utc)
+        sync_duration = time.time() - sync_start_time
+        update_perf_metric(PERFORMANCE_FILE, 0, last_sync_duration=sync_duration)
+        append_ops_log(f"Incremental sync complete. Merged {len(updated_results)} updates in {sync_duration:.2f}s.")
+        st.toast(f"Synced {len(updated_results)} updates.", icon="🔄")
+
 def update_single_rma(rma_id: str) -> bool:
     """Fetch latest detail for a single RMA and update the in-memory dataframe."""
     if not rma_id:
@@ -742,15 +832,7 @@ def update_single_rma(rma_id: str) -> bool:
         append_ops_log(f"RMA {rma_id} moved out of open table after status '{status}'.")
     else:
         # Re-process the single RMA to get it in the correct DataFrame format
-        updated_data = {
-            "rma_id": rma_id,
-            "store_url": safe_get(latest_detail, "rmaSummary.storeUrl") or latest_detail.get("storeUrl"),
-            "status": status,
-            "created_at": safe_parse_date_iso(latest_detail.get("createdAt")),
-            "json_data": latest_detail,
-            "courier_status": get_shipment_status(latest_detail),
-        }
-        updated_row_df = pd.DataFrame([latest_detail]) # Create a single-row DF
+        updated_row_df = pd.DataFrame([process_rma_for_df({"rmaId": rma_id})])
         df_without_rma = existing_df[existing_df["rma_id"].astype(str) != str(rma_id)]
         st.session_state.rma_df = pd.concat([df_without_rma, updated_row_df], ignore_index=True)
         append_ops_log(f"RMA {rma_id} was updated in the table.")
@@ -1374,6 +1456,81 @@ def show_ops_log():
         """,
         unsafe_allow_html=True
     )
+
+def render_interactive_timeline(df: pd.DataFrame):
+    """Renders the tabbed, interactive RMA Status Timeline chart."""
+    st.markdown("### 📅 RMA Status Timeline")
+    if df.empty:
+        st.info("No data available for timeline.")
+        return
+
+    # 1. Prepare a long-form DataFrame of all relevant events
+    events = []
+    for _, row in df.iterrows():
+        rma_id = row['rma_id']
+        if pd.notna(row.get('requested_date')):
+            events.append({'rma_id': rma_id, 'Date': row['requested_date'].date(), 'Event Type': 'Requested'})
+        if pd.notna(row.get('approved_date')):
+            events.append({'rma_id': rma_id, 'Date': row['approved_date'].date(), 'Event Type': 'Approved'})
+        
+        if 'Delivered' in str(row.get('tracking_status', '')):
+            delivered_date = _parse_timeline_event_date(row['tracking_status'])
+            if delivered_date:
+                events.append({'rma_id': rma_id, 'Date': delivered_date.date(), 'Event Type': 'Delivered'})
+
+        resolved_dates = [d for d in [row.get('credit_date'), row.get('done_date')] if pd.notna(d)]
+        if resolved_dates:
+            resolved_date = max(resolved_dates)
+            events.append({'rma_id': rma_id, 'Date': resolved_date.date(), 'Event Type': 'Resolved'})
+
+    if not events:
+        st.info("No timeline events found in the data.")
+        return
+
+    events_df = pd.DataFrame(events)
+
+    # 2. Create UI with tabs and render charts
+    tab_req, tab_app, tab_del, tab_res = st.tabs(["Returns Requested", "Returns Approved", "Returns Delivered", "Return Resolutions"])
+    
+    event_types = {"Requested": tab_req, "Approved": tab_app, "Delivered": tab_del, "Resolved": tab_res}
+    selection_info = None
+
+    for event_type, tab in event_types.items():
+        with tab:
+            chart_df = events_df[events_df['Event Type'] == event_type]
+            if chart_df.empty:
+                st.info(f"No '{event_type}' events to display.")
+                continue
+
+            chart_data = chart_df.groupby('Date').size().reset_index(name='Count')
+            selection = alt.selection_point(fields=['Date'], on='click', empty=True, name=f"select_{event_type}")
+
+            chart = alt.Chart(chart_data).mark_line(point=True).encode(
+                x=alt.X('Date:T', title='Date'),
+                y=alt.Y('Count:Q', title='Number of Events'),
+                tooltip=['Date:T', 'Count:Q'],
+                color=alt.condition(selection, alt.value('orange'), alt.value('steelblue'))
+            ).add_params(selection).properties(title=f'Volume of {event_type} Events').interactive()
+
+            chart_key = f"timeline_chart_{event_type}"
+            st.altair_chart(chart, use_container_width=True, on_select='rerun', key=chart_key)
+
+            if st.session_state.get(chart_key) and st.session_state[chart_key].get(f"select_{event_type}"):
+                selected_data = st.session_state[chart_key][f"select_{event_type}"]
+                if selected_data:
+                    selected_timestamp_ms = selected_data[0]['Date']
+                    selected_date = pd.to_datetime(selected_timestamp_ms, unit='ms').date()
+                    selection_info = {'event_type': event_type, 'date': selected_date}
+
+    # 3. Show dialog if a selection was made
+    if selection_info:
+        event_type, selected_date = selection_info['event_type'], selection_info['date']
+        rma_ids_for_date = events_df[(events_df['Event Type'] == event_type) & (events_df['Date'] == selected_date)]['rma_id'].unique()
+        details_df = df[df['rma_id'].isin(rma_ids_for_date)].copy()
+
+        with st.expander(f"{event_type} RMAs for {selected_date.strftime('%Y-%m-%d')}", expanded=True):
+            st.markdown(f"#### Details for {len(details_df)} RMA(s)")
+            st.dataframe(details_df[['rma_id', 'order_name', 'customer_name', 'status', 'tracking_status', 'resolution_type']], hide_index=True, use_container_width=True)
 
 # ─────────────────────────────────────────────
 # ⑪ STREAMLIT UI - DIALOGS
@@ -2093,6 +2250,10 @@ def main():
         st.session_state.is_busy = False
     if "last_rma_update_time" not in st.session_state:
         st.session_state.last_rma_update_time = None
+    if "auto_refresh_enabled" not in st.session_state:
+        st.session_state.auto_refresh_enabled = False
+    if "refresh_interval" not in st.session_state:
+        st.session_state.refresh_interval = 5
     if "max_workers_config" not in st.session_state:
         st.session_state.max_workers_config = 16 # Default to the faster setting
 
@@ -2187,6 +2348,26 @@ def main():
 
         st.markdown("</div>", unsafe_allow_html=True)
         
+        st.markdown("---")
+
+        # Auto-refresh controls
+        st.subheader("Auto-Refresh")
+        auto_refresh_enabled = st.toggle("Enable auto-refresh", key="auto_refresh_enabled", help="Automatically syncs for new updates at a set interval.")
+        refresh_interval = st.number_input(
+            "Interval (minutes)", 
+            min_value=1, 
+            max_value=60, 
+            value=st.session_state.get("refresh_interval", 5), 
+            step=1, 
+            key="refresh_interval",
+            disabled=not auto_refresh_enabled
+        )
+        
+        # Hidden button for the JS to click
+        st.markdown('<div id="auto-refresh-trigger" style="display: none;">', unsafe_allow_html=True)
+        st.button("Internal Sync Trigger", on_click=perform_incremental_sync, key="auto_refresh_button")
+        st.markdown('</div>', unsafe_allow_html=True)
+
         st.markdown("---")
 
         # Cache & Sync controls
@@ -2323,104 +2504,7 @@ def main():
 
     # REQUESTED TIMELINE GRAPH
     st.markdown("---")
-    st.markdown("### 📅 Requested Timeline")
-
-    # Filter for active statuses (Total Open RMAs)
-    if not df_enriched.empty and "requested_date" in df_enriched.columns and "status" in df_enriched.columns: # type: ignore
-        timeline_df = df_enriched[df_enriched["status"].isin(ACTIVE_RG_STATUSES)].copy()
-        timeline_df["_req_date_parsed"] = pd.to_datetime(timeline_df["requested_date"], errors="coerce")
-        timeline_df = timeline_df.dropna(subset=["_req_date_parsed"])
-
-        if not timeline_df.empty:
-            date_counts = (timeline_df.groupby(timeline_df["_req_date_parsed"].dt.date) # type: ignore
-                           .size()
-                           .reset_index(name="Count"))
-            date_counts.columns = ["Date", "Count"]
-
-            if not date_counts.empty:
-                chart_data = date_counts.copy()
-                timeline_details_df = timeline_df.copy()
-                timeline_details_df["Date"] = timeline_details_df["_req_date_parsed"].dt.date
-
-                detail_columns = ["rma_id", "order_name", "status", "resolutionType"]
-                available_detail_columns = [col for col in detail_columns if col in timeline_details_df.columns]
-
-                if available_detail_columns:
-                    rename_map = {
-                        "rma_id": "RMA",
-                        "order_name": "Order",
-                        "status": "Status",
-                        "resolutionType": "Resolution",
-                    }
-
-                    def build_detail_rows(group: pd.DataFrame) -> str:
-                        detail_rows: List[str] = []
-                        for _, row in group[available_detail_columns].head(15).iterrows():
-                            rendered_row = " | ".join(
-                                f"{rename_map[col]}: {row.get(col, '-') if pd.notna(row.get(col, '-')) else '-'}"
-                                for col in available_detail_columns
-                            )
-                            detail_rows.append(rendered_row)
-                        if len(group) > 15:
-                            detail_rows.append(f"...and {len(group) - 15} more RMA(s)")
-                        return "\n".join(detail_rows)
-
-                    detail_summary = (
-                        timeline_details_df.groupby("Date")
-                        .apply(build_detail_rows)
-                        .reset_index(name="RMA Details")
-                    )
-                    chart_data = chart_data.merge(detail_summary, on="Date", how="left")
-                else:
-                    chart_data["RMA Details"] = "RMA-level details unavailable"
-
-                line = alt.Chart(chart_data).mark_line(color="#FFFFFF", strokeWidth=3).encode(
-                    x=alt.X("Date:T", title="Date"),
-                    y=alt.Y("Count:Q", title="Count"),
-                )
-                glow = alt.Chart(chart_data).mark_point(color="#FFFFFF", size=260, opacity=0.2).encode(
-                    x="Date:T",
-                    y="Count:Q",
-                )
-                points = alt.Chart(chart_data).mark_point(color="#FFFFFF", size=85).encode(
-                    x="Date:T",
-                    y="Count:Q",
-                    tooltip=[
-                        alt.Tooltip("Date:T", title="Requested Date"),
-                        alt.Tooltip("Count:Q", title="Open RMAs"),
-                        alt.Tooltip("RMA Details:N", title="RMA Details"),
-                    ],
-                )
-                st.altair_chart((line + glow + points).properties(height=300), use_container_width=True)
-        else:
-            st.info("No valid requested dates found for charting.")
-    else:
-        st.info("No data available for Requested Timeline")
-
-    st.markdown("### ✅ Recently Resolved RMAs (Live API View)")
-
-    done_rmas_data = fetch_recent_done_rmas_for_terminal()
-
-    if done_rmas_data:
-        # Display the curl command as a reference
-        st.code(f"curl -X 'GET' 'https://api.returngo.ai/rmas?pagesize=30&status=Done' -H 'x-shop-name: {STORE_URL}' -H 'x-api-key: ...'", language="bash")
-
-        # Build a readable list of RMAs
-        rma_lines = []
-        for rma in done_rmas_data:
-            rma_id = safe_get(rma, "rmaSummary.rmaId", "N/A")
-            order_name = safe_get(rma, "rmaSummary.order_name", "N/A")
-            status = safe_get(rma, "rmaSummary.status", "N/A")
-            last_updated_str = rma.get("lastUpdated")
-            last_updated_dt = safe_parse_date_iso(last_updated_str)
-            formatted_date = format_date(last_updated_dt, "%Y-%m-%d") if last_updated_dt else "N/A"
-            rma_lines.append(f"rmaId: {rma_id} | status: {status} | Updated: {formatted_date} | order_name: {order_name}")
-
-        # Display in a styled code block
-        if rma_lines:
-            st.code("\n".join(rma_lines), language="text")
-    else:
-        st.info("No 'Done' RMAs returned from the API or an error occurred.")
+    render_interactive_timeline(df_enriched)
 
     # RMA Command Center
     st.markdown("---")
@@ -2429,6 +2513,52 @@ def main():
     # RMA Details section
     st.markdown("#### RMA Details")
     
+    # --- NEW: RMA Activity Log ---
+    st.markdown("### 📜 RMA Activity Log")
+    
+    def create_activity_log_df(df: pd.DataFrame) -> pd.DataFrame:
+        if df.empty:
+            return pd.DataFrame()
+        
+        all_events = []
+        for _, row in df.iterrows():
+            rma_id = row.get("rma_id")
+            order_name = row.get("order_name", "")
+            events = safe_get(row.get("json_data", {}), "rmaSummary.events", [])
+            for event in events:
+                event_date = safe_parse_date_iso(event.get("eventDate"))
+                if event_date:
+                    all_events.append({
+                        "timestamp": event_date,
+                        "RMA ID": rma_id,
+                        "Order": order_name,
+                        "Event": event.get("eventName", "Unknown").replace("_", " ").title(),
+                        "Source": event.get("triggeredVia", "-"),
+                    })
+    
+        if not all_events:
+            return pd.DataFrame()
+            
+        activity_df = pd.DataFrame(all_events)
+        activity_df = activity_df.sort_values(by="timestamp", ascending=False)
+        activity_df["Timestamp"] = activity_df["timestamp"].apply(lambda dt: format_date(dt, "%Y-%m-%d %H:%M"))
+        return activity_df[["Timestamp", "RMA ID", "Order", "Event", "Source"]]
+
+    activity_df = create_activity_log_df(df_enriched)
+    
+    if not activity_df.empty:
+        with st.container(height=350): # Makes the container scrollable for more than ~10 entries
+            st.dataframe(
+                activity_df.head(100), # Limit to most recent 100 events
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+ "RMA ID": st.column_config.LinkColumn("RMA ID", display_text=r".*")
+                }
+            )
+    else:
+        st.info("No activity to display. Data may still be loading.")
+
     # Create metric cards in grid layout
     metric_cols = st.columns(4)
     
@@ -2937,6 +3067,34 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
         f"<div class='sync-time-bar'>Last sync: {last_sync_display}</div>",
         unsafe_allow_html=True,
     )
+
+    # --- Less-disruptive auto-refresh client-side trigger ---
+    if st.session_state.get("auto_refresh_enabled") and not st.session_state.get("is_busy"):
+        interval_seconds = st.session_state.get("refresh_interval", 5) * 60
+        # Add a bit of jitter to avoid multiple clients refreshing at the exact same time
+        jitter = random.uniform(-5, 5)
+        refresh_interval_ms = (interval_seconds + jitter) * 1000
+        
+        components.html(
+            f"""
+            <script>
+                const interval = {refresh_interval_ms};
+                console.log(`Setting non-disruptive auto-refresh timer for ${'{'}interval{'}'}ms.`);
+
+                setTimeout(() => {{
+                    const triggerDiv = window.parent.document.getElementById('auto-refresh-trigger');
+                    if (triggerDiv) {{
+                        const button = triggerDiv.querySelector('button');
+                        if (button) {{
+                            console.log('Auto-refresh: Clicking internal sync trigger button.');
+                            button.click();
+                        }}
+                    }}
+                }}, interval);
+            </script>
+            """,
+            height=0,
+        )
 
 
 if __name__ == "__main__":
