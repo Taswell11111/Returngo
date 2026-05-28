@@ -3094,3 +3094,4 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
 
 if __name__ == "__main__":
     main()
+    
