@@ -1528,7 +1528,7 @@ def render_interactive_timeline(df: pd.DataFrame):
         rma_ids_for_date = events_df[(events_df['Event Type'] == event_type) & (events_df['Date'] == selected_date)]['rma_id'].unique()
         details_df = df[df['rma_id'].isin(rma_ids_for_date)].copy()
 
-        with st.expander(f"{event_type} RMAs for {selected_date.strftime('%Y-%m-%d')}", expanded=True):
+        with st.dialog(f"{event_type} RMAs for {selected_date.strftime('%Y-%m-%d')}"):
             st.markdown(f"#### Details for {len(details_df)} RMA(s)")
             st.dataframe(details_df[['rma_id', 'order_name', 'customer_name', 'status', 'tracking_status', 'resolution_type']], hide_index=True, use_container_width=True)
 
@@ -2523,7 +2523,7 @@ def main():
         all_events = []
         for _, row in df.iterrows():
             rma_id = row.get("rma_id")
-            order_name = row.get("order_name", "")
+            order_name = row.get("order_name", "") # This is already enriched
             events = safe_get(row.get("json_data", {}), "rmaSummary.events", [])
             for event in events:
                 event_date = safe_parse_date_iso(event.get("eventDate"))
@@ -2543,20 +2543,18 @@ def main():
         activity_df = activity_df.sort_values(by="timestamp", ascending=False)
         activity_df["Timestamp"] = activity_df["timestamp"].apply(lambda dt: format_date(dt, "%Y-%m-%d %H:%M"))
         return activity_df[["Timestamp", "RMA ID", "Order", "Event", "Source"]]
-
+    
     activity_df = create_activity_log_df(df_enriched)
     
     if not activity_df.empty:
         with st.container(height=350): # Makes the container scrollable for more than ~10 entries
+            # The LinkColumn will use the value from the "RMA ID" column as the variable for the URL string.
             st.dataframe(
                 activity_df.head(100), # Limit to most recent 100 events
                 hide_index=True,
                 use_container_width=True,
                 column_config={
-                    "RMA ID": st.column_config.LinkColumn(
-                        "RMA ID", 
-                        url="https://app.returngo.ai/dashboard/returns?filter_status=open&rmaid=%s"
-                    )
+ "RMA ID": st.column_config.LinkColumn("RMA ID", display_text=r".*")
                 }
             )
     else:
