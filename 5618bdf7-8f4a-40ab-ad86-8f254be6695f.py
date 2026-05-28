@@ -1535,7 +1535,7 @@ def render_interactive_timeline(df: pd.DataFrame):
         rma_ids_for_date = events_df[(events_df['Event Type'] == event_type) & (events_df['Date'] == selected_date)]['rma_id'].unique()
         details_df = df[df['rma_id'].isin(rma_ids_for_date)].copy()
 
-        with st.dialog(f"{event_type} RMAs for {selected_date.strftime('%Y-%m-%d')}"):
+        with st.expander(f"{event_type} RMAs for {selected_date.strftime('%Y-%m-%d')}", expanded=True):
             st.markdown(f"#### Details for {len(details_df)} RMA(s) on {selected_date.strftime('%b %d, %Y')}")
 
             # --- Summary Section ---
