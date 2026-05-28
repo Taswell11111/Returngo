@@ -1040,7 +1040,7 @@ def enrich_rma_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         
         # A key failure: an approved/received RMA that is missing a tracking number
         if status.lower() in ["approved", "received"] and not str(row.get("tracking_number", "")).strip():
-            failures.append("MISSING_TRACKING") # This was missing
+            failures.append("MISSING_TRACKING")
         if status.lower() == "received" and resolution_actioned.lower() != "yes":
             failures.append("NO_RESOLUTION")
 

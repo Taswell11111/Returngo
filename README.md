@@ -91,6 +91,29 @@ Run the store-specific (Levi's) app:
 
 streamlit run levis_web.py
 
+Code Quality and Linting
+
+This project uses Node.js-based tools for automated code quality, accessibility, and security checks.
+
+Prerequisites:
+
+*   [Node.js](https://nodejs.org/) (which includes npm) must be installed on your system.
+
+Installation:
+
+Install the required npm packages:
+
+```bash
+npm install
+```
+
+Available Scripts:
+
+*   `npm run lint`: Checks for code formatting issues using Prettier.
+*   `npm run lint:fix`: Automatically fixes formatting issues.
+*   `npm run test:security`: Scans for vulnerabilities in the defined Node.js packages.
+*   `npm run test:accessibility`: Runs accessibility checks against a locally running Streamlit app (assumes it's on `http://localhost:8501`). You must have the app running in a separate terminal for this to work.
+
 Caching & Database
 
 rma_web.py uses rma_cache.db

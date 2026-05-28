@@ -1,0 +1,16 @@
+{
+  "name": "returngo-ops-dashboard",
+  "version": "1.0.0",
+  "description": "Streamlit dashboards and utilities for the ReturnGO API.",
+  "private": true,
+  "scripts": {
+    "test:security": "npm audit",
+    "test:accessibility": "axe http://localhost:8501",
+    "lint": "prettier --check .",
+    "lint:fix": "prettier --write ."
+  },
+  "devDependencies": {
+    "@axe-core/cli": "^4.9.1",
+    "prettier": "^3.3.2"
+  }
+}
