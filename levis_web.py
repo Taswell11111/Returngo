@@ -2182,6 +2182,7 @@ def render_metric_card(
             key=checkbox_key,
             on_change=on_metric_filter_checkbox_change,
             args=(filter_name, label, checkbox_key),
+            args=(filter_name, label),
         )
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -2602,6 +2603,7 @@ def main():
             chart_height = max(200, num_resolutions * 28)
 
             chart = alt.Chart(resolution_counts).mark_bar().encode(
+            chart = alt.Chart(resolution_counts).mark_bar(color="#57a6ff").encode(
                 x=alt.X('Count:Q', title='Number of RMAs'),
                 y=alt.Y('Resolution Type:N', title='Resolution Type', sort='-x'), # Sort descending
                 color=alt.Color('Resolution Type:N', legend=None, scale=alt.Scale(scheme='tableau20')),
@@ -2612,6 +2614,7 @@ def main():
             ).properties(
                 title="Breakdown of RMA Resolution Types",
                 height=chart_height
+                title="Breakdown of RMA Resolution Types"
             ).interactive()
             st.altair_chart(chart, use_container_width=True)
         else:
@@ -2637,6 +2640,7 @@ def main():
 
     # Additional filters expander
     with st.expander("Additional filters", expanded=True):
+    with st.expander("Additional filters", expanded=False):
         c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 2, 2], vertical_alignment="center")
         
         with c1:
