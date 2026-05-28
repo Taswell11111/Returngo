@@ -356,6 +356,7 @@ class RateLimiter:
 
 
 returngo_limiter = RateLimiter(RG_RPS)
+scraper_limiter = RateLimiter(5) # Add a new limiter for scraping, e.g., 5 calls/sec
 
 
 def update_rate_limit_info(headers: Mapping[str, str]):
@@ -568,6 +569,7 @@ def scrape_parcel_ninja_status(tracking_number: str) -> str:
     if not tracking_number:
         return "No tracking number"
     clean = tracking_number.replace(" ↻", "").strip()
+    scraper_limiter.wait_if_needed() # Use the new scraper-specific rate limiter
     url = f"https://optimise.parcelninja.com/shipment/track?WaybillNo={clean}"
     try:
         resp = requests.get(

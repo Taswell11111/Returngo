@@ -93,7 +93,7 @@ PN_BASE = "https://storeapi.parcelninja.com/api/v1"
 # ③ EFFICIENCY CONTROLS
 # ─────────────────────────────────────────────
 CACHE_EXPIRY_HOURS = 24
-COURIER_REFRESH_HOURS = 12
+COURIER_REFRESH_HOURS = 6
 MAX_WORKERS = 3
 PN_MAX_EVENT_WORKERS = 8
 PN_MAX_EVENT_FANOUT = 500
@@ -649,28 +649,26 @@ def fetch_and_cache_data() -> pd.DataFrame:
     
     def process_rma(rma_summary: dict) -> Optional[dict]:
         """
-        Processes a single RMA summary, fetches full details, and enriches with courier status.
+        Processes a single RMA summary, fetches full details, and scrapes courier status.
         """
         rma_id = rma_summary.get("rmaId")
         if not rma_id:
             return None
 
-        # Fetch full RMA details
+        # 1. Fetch full RMA details
         rma_detail = get_rma_by_id(api_key, STORE_URL, rma_id)
         if not rma_detail:
-            # Fallback to summary data if detail fetch fails
-            rma_detail = rma_summary
+            rma_detail = rma_summary # Fallback to summary if detail fetch fails
 
         status = safe_get(rma_detail, "rmaSummary.status") or rma_detail.get("status", "")
         
-        # Get courier status for Approved or Received RMAs with tracking
+        # 2. Scrape courier status in parallel for relevant RMAs
         courier_status = None
         if status.lower() in ["approved", "received"]:
-            courier_status = get_shipment_status(rma_detail)
-        
-        if courier_status:
-            rma_detail['courier_status'] = courier_status
-        
+            tracking_number = safe_get(rma_detail, "shipments.0.trackingNumber")
+            if tracking_number:
+                courier_status = scrape_parcel_ninja_status(tracking_number)
+
         # Structure the data for the DataFrame
         return {
             "rma_id": rma_id,
@@ -823,6 +821,7 @@ def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
     progress_bar = st.progress(0, text=f"Starting refresh for {len(rmas_to_scrape)} RMAs...")
 
     # Use a thread pool to scrape concurrently
+    max_workers = st.session_state.get("max_workers_config", MAX_WORKERS)
     def scrape_and_get_status(tracking_number):
         # The scrape function already cleans the indicator, so we can pass it directly
         return tracking_number, scrape_parcel_ninja_status(tracking_number)
@@ -831,7 +830,7 @@ def force_courier_status_refresh(df: pd.DataFrame) -> pd.DataFrame:
     tracking_numbers_to_scrape = rmas_to_scrape['tracking_number'].unique().tolist()
     
     new_statuses = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_tn = {executor.submit(scrape_and_get_status, tn): tn for tn in tracking_numbers_to_scrape}
         
         for i, future in enumerate(concurrent.futures.as_completed(future_to_tn)):
@@ -2094,6 +2093,8 @@ def main():
         st.session_state.is_busy = False
     if "last_rma_update_time" not in st.session_state:
         st.session_state.last_rma_update_time = None
+    if "max_workers_config" not in st.session_state:
+        st.session_state.max_workers_config = 16 # Default to the faster setting
 
     # Top header with blue-red gradient and sparkles
     st.markdown(
@@ -2175,6 +2176,15 @@ def main():
         st.markdown(f"<div class='api-setting-value'>{MAX_WORKERS}</div>", unsafe_allow_html=True)
         st.markdown("</div>", unsafe_allow_html=True)
         
+        st.markdown("<div class='api-setting'>", unsafe_allow_html=True)
+        st.markdown("<div class='api-setting-label'>Concurrency Control</div>", unsafe_allow_html=True)
+        st.number_input(
+            "Max Workers", min_value=1, max_value=32, value=st.session_state.get("max_workers_config", 16), step=1,
+            key="max_workers_config", help="Number of parallel threads for fetching data. Higher is faster but risks rate-limiting. Recommended: 4-16.",
+            label_visibility="collapsed"
+        )
+        st.markdown("</div>", unsafe_allow_html=True)
+
         st.markdown("</div>", unsafe_allow_html=True)
         
         st.markdown("---")
