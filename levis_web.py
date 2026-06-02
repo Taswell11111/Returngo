@@ -1537,12 +1537,22 @@ def render_interactive_timeline(df: pd.DataFrame):
             chart_data = chart_df.groupby('Date').size().reset_index(name='Count')
             selection = alt.selection_point(fields=['Date'], on='click', empty=True, name=f"select_{event_type}")
 
-            chart = alt.Chart(chart_data).mark_line(point=True).encode(
+            line = alt.Chart(chart_data).mark_line(color="#FFFFFF", strokeWidth=2).encode(
                 x=alt.X('Date:T', title='Date'),
                 y=alt.Y('Count:Q', title='Number of Events'),
+            )
+            glow = alt.Chart(chart_data).mark_point(color="#FFFFFF", size=260, opacity=0.2).encode(
+                x='Date:T',
+                y='Count:Q',
+            )
+            points = alt.Chart(chart_data).mark_point(size=85, filled=True).encode(
+                x='Date:T',
+                y='Count:Q',
                 tooltip=['Date:T', 'Count:Q'],
                 color=alt.condition(selection, alt.value('orange'), alt.value('steelblue'))
-            ).add_params(selection).properties(title=f'Volume of {event_type} Events').interactive()
+            ).add_params(selection)
+
+            chart = (line + glow + points).properties(title=f'Volume of {event_type} Events', height=300).interactive()
 
             chart_key = f"timeline_chart_{event_type}"
             st.altair_chart(chart, use_container_width=True, on_select='rerun', key=chart_key)
