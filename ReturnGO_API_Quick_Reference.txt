@@ -518,7 +518,7 @@ Schema
       "resolutionName": "string",
       "policyRuleName": "string",
       "isAutoApprove": true,
-      "resolutionType": "RefundToPaymentMethod",
+      "resolutionType": "string",
       "restockingFee": 0,
       "returnFee": 0,
       "shipmentFee": 0,

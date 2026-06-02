@@ -1,9 +1,15 @@
+import os
 import pandas as pd
 import toml
 from sqlalchemy import create_engine, text
 
 def get_db_url():
-    secrets = toml.load(r"c:\Users\Taswell\OneDrive\Documents\GitHub\Returngo\.streamlit\secrets.toml")
+    # Use a relative path to find the secrets file, making the script portable.
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    secrets_path = os.path.join(script_dir, ".streamlit", "secrets.toml")
+    if not os.path.exists(secrets_path):
+        raise FileNotFoundError(f"Secrets file not found at: {secrets_path}")
+    secrets = toml.load(secrets_path)
     conn = secrets["connections"]["postgresql"]
     return f"{conn['dialect']}+{conn['driver']}://{conn['username']}:{conn['password']}@{conn['host']}:{conn['port']}/{conn['database']}?sslmode={conn['sslmode']}"
 
