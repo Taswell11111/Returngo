@@ -92,6 +92,15 @@ if MY_API_KEY is None:
     st.stop()
 
 STORE_URL = "levis-sa.myshopify.com"
+TRACKING_UPDATE_STORES = [
+    {"name": "Levi's", "url": STORE_URL},
+    {"name": "Diesel", "url": "diesel-dev-south-africa.myshopify.com"},
+    {"name": "Hurley", "url": "hurley-dev-south-africa.myshopify.com"},
+    {"name": "Jeep Apparel", "url": "jeep-apparel-dev-south-africa.myshopify.com"},
+    {"name": "Reebok", "url": "reebok-dev-south-africa.myshopify.com"},
+    {"name": "Superdry", "url": "superdry-dev-south-africa.myshopify.com"},
+]
+BASE_URL = "https://api.returngo.ai"
 PARCELNINJA_USERNAME = "4lQbm0CgLBZQkzIiPnwWnjCQqgEdXsP6mVQ6q7nX24Y="
 PARCELNINJA_PASSWORD = "70JK3u4z/IxrGdpdSUE4csPfzlg/wgGTcuAgUgbd+j4="
 
@@ -353,6 +362,29 @@ def post_rma_comment(api_key: str, store_url: str, rma_id: str, comment_text: st
     return core_post_rma_comment(get_requests_session(), headers, rma_id, comment_text, PERFORMANCE_FILE)
 
 
+
+
+def get_headers(api_key: str, store_url: str) -> Dict[str, str]:
+    return {
+        "x-api-key": api_key,
+        "X-API-KEY": api_key,
+        "x-shop-name": store_url,
+        "Content-Type": "application/json",
+    }
+
+
+def validate_api_key(api_key: str, store_url: str) -> Tuple[bool, Union[int, str]]:
+    try:
+        res = requests.get(
+            f"{BASE_URL}/rmas",
+            headers=get_headers(api_key, store_url),
+            params={"pagesize": 1},
+            timeout=10,
+        )
+        return res.status_code == 200, res.status_code
+    except Exception as e:
+        return False, str(e)
+
 def _normalize_parcel_ninja_tracking_url(tracking_number: Optional[str], tracking_url: Optional[str] = None) -> str:
     """Normalize Parcel Ninja tracking URL formats while preserving backward compatibility."""
     clean_tracking = (tracking_number or "").replace(" ↻", "").strip()
@@ -400,31 +432,62 @@ def is_valid_parcel_ninja_tracking_url(tracking_url: str) -> bool:
     return False
 
 
-def push_tracking_update(rma_id: str, shipment_id: str, tracking_number: str, store_url: str, tracking_url: Optional[str] = None) -> Tuple[bool, str]:
-    """Update tracking number for a shipment."""
-    url = api_url(f"/shipment/{shipment_id}")
-    headers = {
-        "x-api-key": MY_API_KEY, "X-API-KEY": MY_API_KEY,
-        "x-shop-name": store_url, "Content-Type": "application/json"
-    }
-    # The core_push_tracking_update function in returngo_core.py handles the payload creation.
-    # We just need to pass the required arguments.
-    return core_push_tracking_update(headers, shipment_id, tracking_number)
+def push_tracking_update(
+    rma_id: str,
+    shipment_id: str,
+    tracking_number: str,
+    store_url: str,
+    api_key: Optional[str] = None,
+    tracking_url: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """Update tracking number for a shipment using the direct ReturnGO shipment API."""
+    effective_api_key = api_key or MY_API_KEY
+    if not effective_api_key:
+        return False, "API key is not configured for ReturnGO updates."
 
-def run_update_sequence(rma_id: str, new_tracking_number: str):
+    payload = {
+        "status": "LabelCreated",
+        "carrierName": "CourierGuy",
+        "trackingNumber": tracking_number,
+        "trackingURL": tracking_url or _normalize_parcel_ninja_tracking_url(tracking_number),
+        "labelURL": "https://sellerportal.dpworld.com/api/file-download?link=null",
+    }
+
+    response = requests.put(
+        f"{BASE_URL}/shipment/{shipment_id}",
+        headers=get_headers(effective_api_key, store_url),
+        json=payload,
+        timeout=15,
+    )
+    if response.status_code not in (200, 201):
+        return False, f"HTTP {response.status_code}: {response.text[:200]}"
+    return True, "Tracking updated successfully"
+
+
+def run_update_sequence(
+    rma_id: str,
+    new_tracking_number: str,
+    store_url: str = STORE_URL,
+    api_key: Optional[str] = None,
+):
     try:
-        if not MY_API_KEY:
+        effective_api_key = api_key or MY_API_KEY
+        if not effective_api_key:
             raise Exception("API key is not configured for ReturnGO updates.")
 
-        api_key = MY_API_KEY
         # --- STEP 1: FETCH ---
         append_ops_log(f"Starting update for RMA {rma_id}...")
         append_ops_log(f"API Call: GET /rma/{rma_id}")
 
-        rma_data = get_rma_by_id(api_key, STORE_URL, rma_id)
-        if not rma_data:
-            raise Exception(f"Fetch failed: RMA {rma_id} not found or API error.")
+        res = requests.get(
+            f"{BASE_URL}/rma/{rma_id}",
+            headers=get_headers(effective_api_key, store_url),
+            timeout=15,
+        )
+        if res.status_code != 200:
+            raise Exception(f"Fetch failed: HTTP {res.status_code}")
 
+        rma_data = res.json()
         shipments = rma_data.get("shipments", [])
         if not shipments:
             raise Exception("No shipments found on this RMA.")
@@ -433,7 +496,7 @@ def run_update_sequence(rma_id: str, new_tracking_number: str):
         shipment_id = shipment.get("shipmentId")
         if not shipment_id:
             raise Exception("Shipment found, but it has no shipmentId.")
-            
+
         old_tracking = shipment.get("trackingNumber", "N/A")
 
         append_ops_log(f"Shipment identified: {shipment_id}")
@@ -441,25 +504,35 @@ def run_update_sequence(rma_id: str, new_tracking_number: str):
 
         # --- STEP 2: UPDATE ---
         append_ops_log(f"API Call: PUT /shipment/{shipment_id}")
-        
-        success, message = push_tracking_update(rma_id, shipment_id, new_tracking_number, STORE_URL)
-        if not success: # type: ignore
+        success, message = push_tracking_update(
+            rma_id,
+            shipment_id,
+            new_tracking_number,
+            store_url,
+            api_key=effective_api_key,
+        )
+        if not success:
             raise Exception(f"Update failed: {message}")
 
         append_ops_log(f"Tracking updated successfully to {new_tracking_number}")
 
         # --- STEP 3: COMMENT ---
         append_ops_log(f"API Call: POST /rma/{rma_id}/comment")
-        ts_comment = datetime.now(timezone.utc).astimezone(DISPLAY_TZ).strftime("%Y-%m-%d %H:%M") + f" {DISPLAY_TZ_NAME}"
+        ts_comment = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         comment_html = f"<b>Tracking Updated — {ts_comment}</b><br>Prev: {old_tracking}<br>New: {new_tracking_number}<br>Carrier: CourierGuy"
-        
-        comment_success = post_rma_comment(api_key, STORE_URL, rma_id, comment_html)
-        
-        if comment_success:
+
+        comm_res = requests.post(
+            f"{BASE_URL}/rma/{rma_id}/comment",
+            headers=get_headers(effective_api_key, store_url),
+            json={"commentType": "merchant", "htmlText": comment_html},
+            timeout=15,
+        )
+
+        if comm_res.status_code in (200, 201):
             append_ops_log("Timeline comment added to RMA record")
         else:
             append_ops_log("Warning: Could not post timeline comment.")
-        
+
         append_ops_log("Job completed successfully.")
         st.success(f"Successfully updated RMA {rma_id}")
         return True
@@ -2534,7 +2607,61 @@ def main():
                 st.warning("No data loaded to refresh. Please do a full refresh first.")
 
         st.markdown("---")
-        
+
+        st.subheader("↩ Tracking Updater")
+        selected_tracking_store_name = st.selectbox(
+            "Target Store",
+            [store["name"] for store in TRACKING_UPDATE_STORES],
+            key="tracking_update_store_name",
+            disabled=is_busy,
+        )
+        selected_tracking_store_url = next(
+            store["url"] for store in TRACKING_UPDATE_STORES if store["name"] == selected_tracking_store_name
+        )
+        st.caption(f"Targeting: `{selected_tracking_store_url}`")
+        tracking_update_api_key = st.text_input(
+            "API Key Override",
+            type="password",
+            value="",
+            placeholder="Uses configured Levi's key if blank",
+            key="tracking_update_api_key_override",
+            disabled=is_busy,
+        )
+        tracking_update_rma_id = st.text_input(
+            "RMA ID",
+            placeholder="e.g. 9146216",
+            key="tracking_update_rma_id",
+            disabled=is_busy,
+        )
+        tracking_update_number = st.text_input(
+            "New Tracking Number",
+            placeholder="e.g. OPT-300999299",
+            key="tracking_update_number",
+            disabled=is_busy,
+        )
+        if st.button("Run Update", key="tracking_update_run", width='stretch', disabled=is_busy):
+            if not tracking_update_rma_id or not tracking_update_number:
+                st.warning("Please provide both RMA ID and Tracking Number.")
+            else:
+                selected_api_key = tracking_update_api_key.strip() or MY_API_KEY
+                if selected_api_key:
+                    success, status = validate_api_key(selected_api_key, selected_tracking_store_url)
+                    if success:
+                        run_update_sequence(
+                            tracking_update_rma_id,
+                            tracking_update_number,
+                            store_url=selected_tracking_store_url,
+                            api_key=selected_api_key,
+                        )
+                    elif status == 403:
+                        st.error(f"Access Denied (403): Key lacks permissions for {selected_tracking_store_name}.")
+                    elif status == 401:
+                        st.error("Invalid API Key (401): Check your credentials.")
+                    else:
+                        st.error(f"Connection failed: {status}")
+                else:
+                    st.error("API Key is required.")
+
         # Shutdown button
         if st.button("Shutdown", key="shutdown_btn", help="Disconnects the session and stops processing.", width='stretch', type="primary", disabled=is_busy):
             st.session_state.disconnected = True
