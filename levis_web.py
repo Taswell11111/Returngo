@@ -48,6 +48,7 @@ from returngo_core import (
 
 from tracking_update_feature import (
     format_tracking_update_log_entry,
+    show_update_tracking_reference_dialog,
     update_tracking_via_api,
     validate_tracking_reference,
 )
@@ -1584,9 +1585,14 @@ def render_interactive_timeline(df: pd.DataFrame):
 @st.dialog("RMA Actions", width="large")
 def show_rma_actions_dialog(row_data: pd.Series):
     """Shows a dialog with action buttons for a selected RMA."""
-    rma_id = row_data.get("RMA ID", "N/A").split("rmaid=")[-1] # Extract from URL
+    rma_id = extract_rma_id_from_display_value(row_data.get("RMA ID", row_data.get("rma_id", "")))
     shipment_id = safe_get(row_data.get("json_data", {}), "shipments.0.shipmentId")
-    existing_tracking = row_data.get("tracking_number", "")
+    existing_tracking = (
+        row_data.get("tracking_number")
+        or extract_tracking_reference_from_display_value(row_data.get("Tracking Number", ""))
+        or safe_get(row_data.get("json_data", {}), "shipments.0.trackingNumber")
+        or ""
+    )
 
     st.subheader(f"Actions for RMA: {rma_id}")
 
@@ -1628,7 +1634,14 @@ def show_rma_actions_dialog(row_data: pd.Series):
 
     with tab_tracking:
         st.markdown("#### Update Tracking")
-        new_tracking_number = st.text_input("New Tracking Number (OPT-)", value=existing_tracking, key=f"tracking_input_{rma_id}", disabled=st.session_state.get("is_busy", False))
+        st.caption("Update the tracking reference through the RG ActionReport tracking API.")
+        new_tracking_number = st.text_input(
+            "New Tracking Reference",
+            value=existing_tracking,
+            placeholder="e.g., OPT-123456789",
+            key=f"tracking_reference_input_{rma_id}",
+            disabled=st.session_state.get("is_busy", False),
+        )
         is_valid_tracking, tracking_validation_error = validate_tracking_reference(new_tracking_number) if new_tracking_number else (False, "Tracking number cannot be empty.")
         if new_tracking_number and not is_valid_tracking:
             st.warning(tracking_validation_error)
@@ -1646,8 +1659,8 @@ def show_rma_actions_dialog(row_data: pd.Series):
                 if success:
                     st.success(message)
                     append_ops_log(format_tracking_update_log_entry(rma_id, existing_tracking, new_tracking_number))
-                    update_single_rma(rma_id)
                     st.cache_data.clear()
+                    update_single_rma(rma_id)
                     st.rerun()
                 else:
                     st.error(message)
@@ -2199,6 +2212,25 @@ def create_tracking_url(tracking_number: str) -> str:
     # Remove the update indicator for the URL
     clean_tracking = tracking_number.replace(" ↻", "").strip()
     return f"https://portal.thecourierguy.co.za/track?ref={clean_tracking}"
+
+def extract_rma_id_from_display_value(value: Any) -> str:
+    """Extract the raw RMA ID from either a display URL or a plain ID value."""
+    text = "" if value is None else str(value).strip()
+    if not text or text == "-":
+        return ""
+    parsed = urlparse(text)
+    query_rma_id = parse_qs(parsed.query).get("rmaid", [""])[0]
+    return unquote(query_rma_id or text).strip()
+
+def extract_tracking_reference_from_display_value(value: Any) -> str:
+    """Extract the tracking reference from either a courier URL or a plain tracking value."""
+    text = "" if value is None else str(value).strip()
+    if not text or text == "-":
+        return ""
+    parsed = urlparse(text)
+    query_ref = parse_qs(parsed.query).get("ref", [""])[0]
+    tracking_ref = unquote(query_ref or text).replace(" ↻", "").strip()
+    return "" if tracking_ref == "-" else tracking_ref
 
 def on_metric_filter_checkbox_change(filter_name: str, label: str, checkbox_key: str):
     """Synchronizes checkbox state with filter state and shows feedback toasts."""
@@ -2849,6 +2881,43 @@ def render_highlighting_logic_table(df_for_styling: pd.DataFrame):
     st.dataframe(highlight_df[highlight_df['Count'] > 0], hide_index=True, use_container_width=False)
 
 
+def render_tracking_reference_update_buttons(display_df: pd.DataFrame):
+    """Render per-row quick update buttons for populated tracking numbers."""
+    if display_df.empty or "Tracking Number" not in display_df.columns:
+        return
+
+    rows_with_tracking = []
+    for row_index, row in display_df.iterrows():
+        tracking_ref = extract_tracking_reference_from_display_value(row.get("Tracking Number", ""))
+        rma_id = extract_rma_id_from_display_value(row.get("RMA ID", row.get("rma_id", "")))
+        if rma_id and tracking_ref:
+            rows_with_tracking.append((row_index, rma_id, tracking_ref, row))
+
+    if not rows_with_tracking:
+        return
+
+    with st.expander("🔄 Quick tracking reference updates", expanded=False):
+        st.caption("Use the button next to a tracking number to open the update dialog for that RMA.")
+        for row_index, rma_id, tracking_ref, row in rows_with_tracking:
+            col_tracking, col_action = st.columns([5, 1])
+            with col_tracking:
+                st.markdown(f"`{tracking_ref}` — RMA `{rma_id}`")
+            with col_action:
+                button_key = f"btn_update_tracking_ref_{row_index}_{rma_id}"
+                if st.button(
+                    "Update",
+                    key=button_key,
+                    help=f"Update tracking reference for RMA {rma_id}",
+                    disabled=st.session_state.get("is_busy", False),
+                    use_container_width=True,
+                ):
+                    show_update_tracking_reference_dialog(
+                        rma_id=rma_id,
+                        current_tracking=tracking_ref,
+                        row_data=row,
+                    )
+
+
 def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     """Renders the main data table with all interactions."""
     
@@ -2987,6 +3056,7 @@ def render_data_table(display_df: pd.DataFrame, display_cols: List[str]):
     st.markdown("</div>", unsafe_allow_html=True)
 
     # Prepare TSV for copy with robust string conversion to avoid TypeErrors
+    render_tracking_reference_update_buttons(display_df)
 
     def dataframe_styler(df: pd.DataFrame):
         """Applies conditional styling to the dataframe."""
