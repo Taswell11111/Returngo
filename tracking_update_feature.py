@@ -21,19 +21,6 @@ def get_rg_action_report_url() -> str:
     return st.secrets.get("RG_ActionReport_URL", "http://localhost:5000")
 
 
-def get_levi_credentials() -> dict:
-    """Get Levi's credentials for API calls."""
-    api_key = st.secrets.get("Levis_RETURNGO_API_KEY") or st.secrets.get("RETURNGO_API_KEY")
-    store_url = "levis-sa.myshopify.com"
-    
-    if not api_key:
-        raise ValueError("Missing Levis API credentials in secrets")
-    
-    return {
-        "api_key": api_key,
-        "store_url": store_url
-    }
-
 
 # ─────────────────────────────────────────────
 # API INTEGRATION
@@ -67,8 +54,6 @@ def update_tracking_via_api(
             return False, "Tracking reference cannot be whitespace only"
         
         rg_url = get_rg_action_report_url()
-        credentials = get_levi_credentials()
-        
         # Extract shipment ID if available
         if row_data is not None and shipment_id is None:
             shipment_id = safe_get(row_data.get("json_data", {}), "shipments.0.shipmentId")
@@ -78,11 +63,7 @@ def update_tracking_via_api(
             "rma_id": str(rma_id).strip(),
             "tracking_reference": str(new_tracking_ref).strip(),
             "shipment_id": str(shipment_id).strip() if shipment_id else None,
-            "store_url": credentials["store_url"],
-            "levis_credentials": {
-                "api_key": credentials["api_key"],
-                "store_url": credentials["store_url"]
-            },
+            "source": "streamlit_tracking_update",
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
         
@@ -112,8 +93,6 @@ def update_tracking_via_api(
         return False, "Request timeout: RG_ActionReport server not responding"
     except requests.ConnectionError:
         return False, f"Connection error: Cannot reach RG_ActionReport at {get_rg_action_report_url()}"
-    except ValueError as e:
-        return False, f"Configuration error: {str(e)}"
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
 
