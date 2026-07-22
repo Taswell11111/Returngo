@@ -298,7 +298,7 @@ def render_tracking_updates_status():
     time_str = format_date(timestamp, "%H:%M:%S") if timestamp else "Unknown"
     
     st.toast(
-        f"✅ Tracking updated for RMA {rma_id}\n{old_tracking} → {new_tracking}",
+        f"✅ Tracking updated for RMA {rma_id} at {time_str}\n{old_tracking} → {new_tracking}",
         icon="🔄"
     )
 
